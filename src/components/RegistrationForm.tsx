@@ -212,15 +212,8 @@ export default function RegistrationForm({
         payload.email
       );
 
-      // 1. Enforce unique (email, event) registration in Firestore first
-      // so duplicate submissions are blocked before webhook/email triggers.
-      await submitRegistrationToFirestore(
-        payload,
-        'public-form',
-        deterministicRegId
-      );
-
-      // 2. Post to same-origin backend webhook (server-side n8n & fallback check).
+      // 1. Send to backend webhook first, which validates, checks duplicates,
+      // and waits for n8n confirmation (email, sheets, slack) before returning 200.
       const response = await fetch('/api/webhook/event-register', {
         method: 'POST',
         headers: {
@@ -247,6 +240,13 @@ export default function RegistrationForm({
         }
         throw new Error(detail);
       }
+
+      // 2. Persist unique (email, event) registration in Firestore after n8n confirms.
+      await submitRegistrationToFirestore(
+        payload,
+        'public-form',
+        deterministicRegId
+      );
 
       onRegistrationComplete();
       setSubmittedData(payload);

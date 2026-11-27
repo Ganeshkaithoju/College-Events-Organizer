@@ -1066,7 +1066,7 @@ export function createApiApp(): express.Express {
       eventName: resolvedEventName,
       name: String(body.name).trim(),
       email: normalizedEmail,
-      phone: String(body.phone).trim(),
+      phone: String(body.phone).trim().replace(/^[+=]+/, '').trim(),
       college: String(body.college).trim(),
       year: String(body.year).trim(),
       department: String(body.department).trim(),
@@ -1090,47 +1090,106 @@ export function createApiApp(): express.Express {
       | undefined;
     const externalN8nUrl = savedCredentials.n8n.instanceUrl.trim();
     const n8nToken = savedCredentials.n8n.apiKey.trim();
+
     if (
-      externalN8nUrl &&
-      !externalN8nUrl.includes('college-events-organizer.vercel.app') &&
-      !externalN8nUrl.includes('your-n8n-instance.com')
+      !externalN8nUrl ||
+      externalN8nUrl.includes('college-events-organizer.vercel.app') ||
+      externalN8nUrl.includes('your-n8n-instance.com')
     ) {
-      try {
-        const parsedExternal = new URL(externalN8nUrl);
-        if (['http:', 'https:'].includes(parsedExternal.protocol)) {
-          if (parsedExternal.pathname.includes('/mcp-server/')) {
-            webhookForward = await triggerN8nMcpEmail(externalN8nUrl, n8nToken, newRecord);
-            if (webhookForward.ok) {
-              newRecord.emailSent = true;
-            }
-          } else {
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            const webhookSecret = (process.env.N8N_WEBHOOK_SECRET || '').trim();
-            if (webhookSecret) {
-              headers['X-N8N-Webhook-Secret'] = webhookSecret;
-            } else if (n8nToken) {
-              headers.Authorization = `Bearer ${n8nToken}`;
-            }
-            const fwdRes = await fetch(externalN8nUrl, {
-              method: 'POST',
-              headers,
-              body: JSON.stringify(newRecord),
-              signal: AbortSignal.timeout(6000),
-            });
-            webhookForward = { attempted: true, ok: fwdRes.ok, status: fwdRes.status };
-            if (fwdRes.ok) {
-              newRecord.emailSent = true;
-            }
+      res.status(502).json({
+        status: 'error',
+        code: 502,
+        message:
+          'n8n automation URL is not configured on the server. Set N8N_WEBHOOK_URL in Vercel environment variables.',
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    try {
+      const parsedExternal = new URL(externalN8nUrl);
+      if (!['http:', 'https:'].includes(parsedExternal.protocol)) {
+        res.status(502).json({
+          status: 'error',
+          code: 502,
+          message: 'Configured N8N_WEBHOOK_URL must use http or https.',
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (parsedExternal.pathname.includes('/mcp-server/')) {
+        webhookForward = await triggerN8nMcpEmail(externalN8nUrl, n8nToken, newRecord);
+      } else {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const webhookSecret = (process.env.N8N_WEBHOOK_SECRET || '').trim();
+        if (webhookSecret) {
+          headers['X-N8N-Webhook-Secret'] = webhookSecret;
+        } else if (n8nToken) {
+          headers.Authorization = `Bearer ${n8nToken}`;
+        }
+        const fwdRes = await fetch(externalN8nUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(newRecord),
+          signal: AbortSignal.timeout(15000),
+        });
+        const rawBody = await fwdRes.text().catch(() => '');
+        let parsedBody: { status?: string; emailSent?: boolean; sheetSynced?: boolean; message?: string } | null = null;
+        if (rawBody) {
+          try {
+            parsedBody = JSON.parse(rawBody) as {
+              status?: string;
+              emailSent?: boolean;
+              sheetSynced?: boolean;
+              message?: string;
+            };
+          } catch {
+            parsedBody = null;
           }
         }
-      } catch (err: unknown) {
+        const n8nConfirmed =
+          fwdRes.ok &&
+          parsedBody?.status !== 'error' &&
+          parsedBody?.emailSent !== false &&
+          parsedBody?.sheetSynced !== false;
         webhookForward = {
           attempted: true,
-          ok: false,
-          error: err instanceof Error ? err.message : 'External n8n endpoint unreachable',
+          ok: n8nConfirmed,
+          status: fwdRes.status,
+          ...(n8nConfirmed
+            ? {}
+            : {
+                error:
+                  parsedBody?.message ||
+                  rawBody.slice(0, 200) ||
+                  `n8n webhook responded with HTTP ${fwdRes.status}`,
+              }),
         };
       }
+    } catch (err: unknown) {
+      webhookForward = {
+        attempted: true,
+        ok: false,
+        error: err instanceof Error ? err.message : 'External n8n endpoint unreachable',
+      };
     }
+
+    if (!webhookForward?.ok) {
+      res.status(502).json({
+        status: 'error',
+        code: 502,
+        message:
+          webhookForward?.error ||
+          'n8n automation did not confirm the registration. Please try again.',
+        webhookForward,
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    newRecord.emailSent = true;
+    newRecord.sheetSynced = true;
 
     registrations.unshift(newRecord);
     if (
