@@ -32,6 +32,8 @@ export default function AdminAuthGate({
   onBackToPublic,
 }: AdminAuthGateProps) {
   const [status, setStatus] = useState<AdminStatusResponse | null>(null);
+  const [statusLoaded, setStatusLoaded] = useState(false);
+  const [statusWarning, setStatusWarning] = useState('');
   const [adminEmailInput, setAdminEmailInput] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -41,25 +43,42 @@ export default function AdminAuthGate({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/admin/status')
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+
+    fetch('/api/admin/status', { signal: controller.signal })
       .then(async (res) => {
         const data = await safeParseJson<AdminStatusResponse>(res);
         if (!res.ok || !data) {
-          throw new Error('Unable to reach admin authentication service.');
+          throw new Error(
+            `Admin API returned HTTP ${res.status}. Ensure the latest backend deployment is live.`
+          );
         }
-        if (active) setStatus(data);
+        if (active) {
+          setStatus(data);
+          setStatusWarning('');
+        }
       })
       .catch((err: unknown) => {
         if (active) {
-          setErrorMsg(
-            err instanceof Error
+          setStatusWarning(
+            err instanceof Error && err.name === 'AbortError'
+              ? 'Admin status check timed out. You can still sign in below once the API responds.'
+              : err instanceof Error
               ? err.message
               : 'Unable to check admin authentication status.'
           );
         }
+      })
+      .finally(() => {
+        window.clearTimeout(timeoutId);
+        if (active) setStatusLoaded(true);
       });
+
     return () => {
       active = false;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
   }, []);
 
@@ -177,12 +196,12 @@ export default function AdminAuthGate({
           </p>
         </div>
 
-        {errorMsg && (
+        {(errorMsg || statusWarning) && (
           <div
             role="alert"
-            className="mb-5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700"
+            className="mb-5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700 leading-relaxed"
           >
-            {errorMsg}
+            {errorMsg || statusWarning}
           </div>
         )}
 
@@ -212,7 +231,7 @@ export default function AdminAuthGate({
         </div>
 
         {/* Option 2: Server-Verified Admin Passcode / First-Run Setup */}
-        {!status ? (
+        {!statusLoaded ? (
           <div className="flex justify-center py-4 text-slate-500 text-sm">
             <Loader2 className="w-4 h-4 animate-spin mr-2" aria-hidden="true" />
             <span>Checking admin status...</span>
@@ -222,20 +241,20 @@ export default function AdminAuthGate({
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
               <KeyRound className="w-4 h-4 text-indigo-600" aria-hidden="true" />
               <span>
-                {status.needsFirstRunSetup
+                {status?.needsFirstRunSetup
                   ? 'First-Run Admin Setup (Claim Admin Password)'
                   : 'Sign in with Admin Passcode'}
               </span>
             </div>
 
-            {status.needsFirstRunSetup && (
+            {status?.needsFirstRunSetup && (
               <p className="text-xs text-slate-500 leading-relaxed">
                 No admin passcode has been claimed yet. Set an initial administrator password
                 (minimum 8 characters) to lock this portal.
               </p>
             )}
 
-            {!status.needsFirstRunSetup && (
+            {!status?.needsFirstRunSetup && (
               <div>
                 <label
                   htmlFor="admin-email-login"
@@ -259,13 +278,13 @@ export default function AdminAuthGate({
                 htmlFor="admin-password"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                {status.needsFirstRunSetup ? 'Create Admin Password' : 'Admin Password'}
+                {status?.needsFirstRunSetup ? 'Create Admin Password' : 'Admin Password'}
               </label>
               <input
                 id="admin-password"
                 type="password"
                 required
-                minLength={status.needsFirstRunSetup ? 8 : 1}
+                minLength={status?.needsFirstRunSetup ? 8 : 1}
                 placeholder="Enter admin password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -273,7 +292,7 @@ export default function AdminAuthGate({
               />
             </div>
 
-            {status.needsFirstRunSetup && (
+            {status?.needsFirstRunSetup && (
               <div>
                 <label
                   htmlFor="admin-password-confirm"
@@ -301,7 +320,7 @@ export default function AdminAuthGate({
             >
               {isLoading && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
               <span>
-                {status.needsFirstRunSetup ? 'Claim Admin & Enter CMS' : 'Unlock EventCMS'}
+                {status?.needsFirstRunSetup ? 'Claim Admin & Enter CMS' : 'Unlock EventCMS'}
               </span>
             </button>
           </form>

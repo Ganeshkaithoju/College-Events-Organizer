@@ -78,15 +78,26 @@ const SESSION_SIGNING_KEY = process.env.SESSION_SECRET
   : crypto.randomBytes(32);
 
 // Read Firebase web apiKey for server-side Firebase ID token verification
-let firebaseApiKey = '';
-try {
-  const fbConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  if (fs.existsSync(fbConfigPath)) {
-    const parsed = JSON.parse(fs.readFileSync(fbConfigPath, 'utf-8'));
-    firebaseApiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
+let firebaseApiKey = (process.env.FIREBASE_API_KEY || '').trim();
+if (!firebaseApiKey) {
+  const fbConfigCandidates = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+  ];
+  for (const fbConfigPath of fbConfigCandidates) {
+    try {
+      if (fs.existsSync(fbConfigPath)) {
+        const parsed = JSON.parse(fs.readFileSync(fbConfigPath, 'utf-8'));
+        if (typeof parsed.apiKey === 'string' && parsed.apiKey) {
+          firebaseApiKey = parsed.apiKey;
+          break;
+        }
+      }
+    } catch {
+      // Try next candidate path
+    }
   }
-} catch {
-  firebaseApiKey = '';
 }
 
 function getAllowedAdminEmails(): string[] {
@@ -710,7 +721,8 @@ export default app;
 
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

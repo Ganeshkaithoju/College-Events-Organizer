@@ -63,6 +63,26 @@ export const googleSignIn = async (): Promise<{
     const idToken = await result.user.getIdToken();
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken, idToken };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/unauthorized-domain') {
+      const host =
+        typeof window !== 'undefined' && window.location.hostname
+          ? window.location.hostname
+          : 'this domain';
+      throw new Error(
+        `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Project "${firebaseConfig.projectId}" → Authentication → Settings → Authorized domains, or sign in using the Admin Passcode below.`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Sign-in popup was blocked by your browser. Allow popups for this site and try again.'
+      );
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }
