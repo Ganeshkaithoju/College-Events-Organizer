@@ -203,31 +203,9 @@ export default function RegistrationForm({
     setIsSubmitting(true);
 
     try {
-      const configuredWebhook = (
-        import.meta.env.VITE_N8N_WEBHOOK_URL as string | undefined
-      )?.trim();
-      const deployedOrigin = 'https://college-events-organizer.vercel.app';
-      const isPlaceholder =
-        !configuredWebhook || configuredWebhook.includes('your-n8n-instance.com');
-      const isDeployedApiWebhook =
-        Boolean(configuredWebhook) &&
-        configuredWebhook!.startsWith(deployedOrigin) &&
-        configuredWebhook!.includes('/api/webhook/');
-
-      let targetUrl = '/api/webhook/event-register';
-      if (!isPlaceholder) {
-        if (
-          isDeployedApiWebhook &&
-          typeof window !== 'undefined' &&
-          window.location.origin !== deployedOrigin
-        ) {
-          targetUrl = new URL(configuredWebhook!).pathname;
-        } else {
-          targetUrl = configuredWebhook!;
-        }
-      }
-
-      const response = await fetch(targetUrl, {
+      // Always post to the same-origin backend webhook so browser CORS is never triggered.
+      // Any external n8n webhook forwarding and SMTP email delivery happen server-side.
+      const response = await fetch('/api/webhook/event-register', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -235,18 +213,26 @@ export default function RegistrationForm({
         body: JSON.stringify(payload),
       });
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
       const webhookJson = (await response.json().catch(() => null)) as {
         registrationId?: string;
+        emailSent?: boolean;
+        message?: string;
+        errors?: string[];
       } | null;
+
+      if (!response.ok) {
+        const detail =
+          webhookJson?.errors?.[0] ||
+          webhookJson?.message ||
+          `HTTP ${response.status}`;
+        throw new Error(detail);
+      }
 
       await submitRegistrationToFirestore(
         payload,
         'public-form',
-        webhookJson?.registrationId
+        webhookJson?.registrationId,
+        Boolean(webhookJson?.emailSent)
       ).catch(() => null);
 
       onRegistrationComplete();
@@ -256,8 +242,12 @@ export default function RegistrationForm({
           .getElementById('registration-section')
           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 50);
-    } catch {
-      onErrorToast('Submission failed. Please try again.');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Submission failed. Please try again.';
+      onErrorToast(msg);
     } finally {
       setIsSubmitting(false);
     }

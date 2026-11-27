@@ -272,6 +272,7 @@ export default function EventCmsPortal({
     Record<string, { ok: boolean; text: string }>
   >({});
   const [isTestingCred, setIsTestingCred] = useState(false);
+  const [isSavingCred, setIsSavingCred] = useState(false);
 
   // Webhook Monitor State
   const [webhookPayload, setWebhookPayload] = useState<string>(WEBHOOK_PRESETS.full);
@@ -316,16 +317,45 @@ export default function EventCmsPortal({
     setIsLoadingData(true);
     try {
       const headers = { Authorization: `Bearer ${adminToken}` };
-      const [evtRes, regRes, admRes, fsPublic] = await Promise.all([
+      const [evtRes, regRes, admRes, credRes, fsPublic] = await Promise.all([
         fetch('/api/events', { headers }),
         fetch('/api/registrations', { headers }),
         fetch('/api/admin/users', { headers }),
+        fetch('/api/admin/credentials', { headers }).catch(() => null),
         fetchPublicEventsFromFirestore().catch(() => null),
       ]);
 
       if (evtRes.status === 401 || regRes.status === 401 || admRes.status === 401) {
         onSessionExpired();
         return;
+      }
+
+      if (credRes && credRes.ok) {
+        const credJson = (await credRes.json().catch(() => null)) as {
+          n8n?: { instanceUrl?: string; webhookPath?: string };
+          slack?: { channelId?: string };
+          sheets?: { serviceAccountEmail?: string; spreadsheetId?: string };
+        } | null;
+        if (credJson) {
+          setCredentials((prev) => ({
+            ...prev,
+            n8n: {
+              ...prev.n8n,
+              instanceUrl: credJson.n8n?.instanceUrl || prev.n8n.instanceUrl,
+              webhookPath: credJson.n8n?.webhookPath || prev.n8n.webhookPath,
+            },
+            slack: {
+              ...prev.slack,
+              channelId: credJson.slack?.channelId || prev.slack.channelId,
+            },
+            sheets: {
+              ...prev.sheets,
+              serviceAccountEmail:
+                credJson.sheets?.serviceAccountEmail || prev.sheets.serviceAccountEmail,
+              spreadsheetId: credJson.sheets?.spreadsheetId || prev.sheets.spreadsheetId,
+            },
+          }));
+        }
       }
 
       if (!firebaseAuthUser) {
@@ -574,15 +604,15 @@ export default function EventCmsPortal({
       const webhookRes = await fetch('/api/webhook/event-register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ _probe: true }),
       });
       const webhookJson = await webhookRes.json().catch(() => null);
-      const ok = webhookRes.status === 400 && webhookJson?.status === 'error';
+      const ok = webhookRes.ok && webhookJson?.status === 'ok';
       checks.push({
         label: 'Registration Webhook (/api/webhook/event-register)',
         ok,
         detail: ok
-          ? 'Listening & validation path verified (HTTP 400 on invalid probe)'
+          ? 'Listening & ready'
           : `Unexpected response (HTTP ${webhookRes.status})`,
       });
     } catch {
@@ -2504,16 +2534,64 @@ export default function EventCmsPortal({
                   <div className="pt-2 flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => {
-                        setCredTestStatus((p) => ({
-                          ...p,
-                          [credTab]: { ok: true, text: 'Saved in current admin session.' },
-                        }));
-                        onToast('success', `${credTab.toUpperCase()} credentials saved`);
+                      disabled={isSavingCred}
+                      onClick={async () => {
+                        setIsSavingCred(true);
+                        try {
+                          const payloadConfig =
+                            credTab === 'n8n'
+                              ? credentials.n8n
+                              : credTab === 'smtp'
+                              ? credentials.smtp
+                              : credTab === 'sheets'
+                              ? credentials.sheets
+                              : credentials.slack;
+
+                          const res = await fetch('/api/admin/credentials', {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              Authorization: `Bearer ${adminToken}`,
+                            },
+                            body: JSON.stringify({ type: credTab, config: payloadConfig }),
+                          });
+                          if (res.status === 401) {
+                            onSessionExpired();
+                            return;
+                          }
+                          const json = (await res.json().catch(() => null)) as {
+                            ok?: boolean;
+                            smtpConfigured?: boolean;
+                            message?: string;
+                            error?: string;
+                          } | null;
+                          if (!res.ok || !json?.ok) {
+                            const errMsg = json?.error || 'Failed to save credentials';
+                            setCredTestStatus((p) => ({
+                              ...p,
+                              [credTab]: { ok: false, text: errMsg },
+                            }));
+                            onToast('error', errMsg);
+                            return;
+                          }
+                          setCredTestStatus((p) => ({
+                            ...p,
+                            [credTab]: {
+                              ok: true,
+                              text: json.message || 'Saved to server.',
+                            },
+                          }));
+                          onToast('success', `${credTab.toUpperCase()} credentials saved`);
+                        } catch {
+                          onToast('error', 'Network error saving credentials');
+                        } finally {
+                          setIsSavingCred(false);
+                        }
                       }}
-                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                     >
-                      Save
+                      {isSavingCred && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{isSavingCred ? 'Saving...' : 'Save'}</span>
                     </button>
                     <button
                       type="button"

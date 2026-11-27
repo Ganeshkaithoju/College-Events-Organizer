@@ -75,6 +75,33 @@ interface AuthenticatedRequest extends Request {
   adminSession?: AdminSessionPayload;
 }
 
+interface ServerN8nConfig {
+  instanceUrl: string;
+  apiKey: string;
+  webhookPath: string;
+}
+
+const savedCredentials: {
+  n8n: ServerN8nConfig;
+  slack: { botToken: string; channelId: string };
+  sheets: { serviceAccountEmail: string; privateKey: string; spreadsheetId: string };
+} = {
+  n8n: {
+    instanceUrl: (process.env.N8N_WEBHOOK_URL || process.env.VITE_N8N_WEBHOOK_URL || '').trim(),
+    apiKey: (process.env.N8N_API_KEY || '').trim(),
+    webhookPath: '/api/webhook/event-register',
+  },
+  slack: {
+    botToken: (process.env.SLACK_BOT_TOKEN || '').trim(),
+    channelId: (process.env.SLACK_CHANNEL_ID || '#techfest-registrations').trim(),
+  },
+  sheets: {
+    serviceAccountEmail: '',
+    privateKey: '',
+    spreadsheetId: '',
+  },
+};
+
 const addedAdmins: ServerAdminRecord[] = [];
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
@@ -719,8 +746,27 @@ export function createApiApp(): express.Express {
   // ==========================================
   // PUBLIC REGISTRATION WEBHOOK ENDPOINT
   // ==========================================
-  app.post('/api/webhook/event-register', (req, res) => {
+  app.get('/api/webhook/event-register', (_req, res) => {
+    res.status(200).json({
+      status: 'ok',
+      code: 200,
+      message: 'Registration webhook endpoint is active and listening',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/webhook/event-register', async (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
+
+    if (body._probe === true) {
+      res.status(200).json({
+        status: 'ok',
+        code: 200,
+        message: 'Registration webhook endpoint is active and listening',
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
 
     if (body._source === 'webhook-monitor') {
       const authHeader = req.headers.authorization || '';
@@ -794,6 +840,34 @@ export function createApiApp(): express.Express {
       sheetSynced: false,
     };
 
+    let webhookForward: { attempted: boolean; ok: boolean; status?: number; error?: string } | undefined;
+    const externalN8nUrl = savedCredentials.n8n.instanceUrl.trim();
+    if (
+      externalN8nUrl &&
+      !externalN8nUrl.includes('college-events-organizer.vercel.app') &&
+      !externalN8nUrl.includes('your-n8n-instance.com') &&
+      !externalN8nUrl.includes('/mcp-server/')
+    ) {
+      try {
+        const parsedExternal = new URL(externalN8nUrl);
+        if (['http:', 'https:'].includes(parsedExternal.protocol)) {
+          const fwdRes = await fetch(externalN8nUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(newRecord),
+            signal: AbortSignal.timeout(4000),
+          });
+          webhookForward = { attempted: true, ok: fwdRes.ok, status: fwdRes.status };
+        }
+      } catch (err: unknown) {
+        webhookForward = {
+          attempted: true,
+          ok: false,
+          error: err instanceof Error ? err.message : 'External webhook unreachable',
+        };
+      }
+    }
+
     registrations.unshift(newRecord);
     if (
       matchedEvent &&
@@ -810,6 +884,7 @@ export function createApiApp(): express.Express {
       workflow: {
         webhook: 'ok',
         validation: 'passed',
+        emailSent: newRecord.emailSent,
         registrationId: newRecord.id,
         eventId: newRecord.eventId,
         eventName: newRecord.eventName,
@@ -817,6 +892,8 @@ export function createApiApp(): express.Express {
       registrationId: newRecord.id,
       eventId: newRecord.eventId,
       eventName: newRecord.eventName,
+      emailSent: newRecord.emailSent,
+      ...(webhookForward ? { webhookForward } : {}),
       timestamp: newRecord.timestamp,
     });
   });
@@ -973,6 +1050,85 @@ export function createApiApp(): express.Express {
     res.json({ deletedId: id });
   });
 
+  app.get('/api/admin/credentials', requireAdmin, (_req, res) => {
+    res.json({
+      n8n: {
+        instanceUrl: savedCredentials.n8n.instanceUrl,
+        webhookPath: savedCredentials.n8n.webhookPath,
+        hasApiKey: Boolean(savedCredentials.n8n.apiKey),
+      },
+      slack: {
+        channelId: savedCredentials.slack.channelId,
+        hasBotToken: Boolean(savedCredentials.slack.botToken),
+      },
+      sheets: {
+        serviceAccountEmail: savedCredentials.sheets.serviceAccountEmail,
+        spreadsheetId: savedCredentials.sheets.spreadsheetId,
+        hasPrivateKey: Boolean(savedCredentials.sheets.privateKey),
+      },
+    });
+  });
+
+  app.post('/api/admin/credentials', requireAdmin, (req, res) => {
+    const type = typeof req.body?.type === 'string' ? req.body.type : '';
+    const config = (req.body?.config || {}) as Record<string, unknown>;
+
+    if (type === 'n8n') {
+      savedCredentials.n8n = {
+        instanceUrl:
+          typeof config.instanceUrl === 'string'
+            ? config.instanceUrl.trim()
+            : savedCredentials.n8n.instanceUrl,
+        apiKey:
+          typeof config.apiKey === 'string' && config.apiKey.trim()
+            ? config.apiKey.trim()
+            : savedCredentials.n8n.apiKey,
+        webhookPath:
+          typeof config.webhookPath === 'string'
+            ? config.webhookPath.trim()
+            : savedCredentials.n8n.webhookPath,
+      };
+      res.json({ ok: true, message: 'n8n settings saved.' });
+      return;
+    }
+
+    if (type === 'slack') {
+      savedCredentials.slack = {
+        botToken:
+          typeof config.botToken === 'string' && config.botToken.trim()
+            ? config.botToken.trim()
+            : savedCredentials.slack.botToken,
+        channelId:
+          typeof config.channelId === 'string'
+            ? config.channelId.trim()
+            : savedCredentials.slack.channelId,
+      };
+      res.json({ ok: true, message: 'Slack settings saved.' });
+      return;
+    }
+
+    if (type === 'sheets') {
+      savedCredentials.sheets = {
+        serviceAccountEmail:
+          typeof config.serviceAccountEmail === 'string'
+            ? config.serviceAccountEmail.trim()
+            : savedCredentials.sheets.serviceAccountEmail,
+        privateKey:
+          typeof config.privateKey === 'string' && config.privateKey.trim()
+            ? config.privateKey.trim()
+            : savedCredentials.sheets.privateKey,
+        spreadsheetId:
+          typeof config.spreadsheetId === 'string'
+            ? config.spreadsheetId.trim()
+            : savedCredentials.sheets.spreadsheetId,
+      };
+      res.json({ ok: true, message: 'Service Account settings saved.' });
+      return;
+    }
+
+    res.status(400).json({ ok: false, error: 'Unsupported credential type.' });
+  });
+
   app.post('/api/admin/verify-connection', requireAdmin, async (req, res) => {
     const type = typeof req.body?.type === 'string' ? req.body.type : '';
     const config = (req.body?.config || {}) as Record<string, unknown>;
@@ -985,7 +1141,7 @@ export function createApiApp(): express.Express {
         typeof config.webhookPath === 'string' ? config.webhookPath.trim() : '';
 
       if (!instanceUrl) {
-        res.status(400).json({ ok: false, error: 'n8n Instance URL is required.' });
+        res.json({ ok: false, error: 'n8n Instance URL is required.' });
         return;
       }
 
@@ -993,12 +1149,12 @@ export function createApiApp(): express.Express {
       try {
         parsedUrl = new URL(instanceUrl);
       } catch {
-        res.status(400).json({ ok: false, error: 'Invalid n8n Instance URL format.' });
+        res.json({ ok: false, error: 'Invalid n8n Instance URL format.' });
         return;
       }
 
       if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        res.status(400).json({ ok: false, error: 'URL must use http or https.' });
+        res.json({ ok: false, error: 'URL must use http or https.' });
         return;
       }
 
@@ -1013,7 +1169,7 @@ export function createApiApp(): express.Express {
         host.startsWith('169.254.') ||
         /^172\.(1[6-9]|2\d|3[01])\./.test(host);
       if (isPrivateHost) {
-        res.status(400).json({
+        res.json({
           ok: false,
           error: 'Private or loopback hostnames are not permitted for external probes.',
         });
@@ -1031,8 +1187,17 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      if (parsedUrl.pathname.includes('/mcp-server/')) {
+        res.json({
+          ok: false,
+          error:
+            'The URL ends with /mcp-server/http, which is an n8n MCP Server endpoint rather than an n8n REST API or Webhook URL. Use your n8n base URL (e.g. https://college-events.app.n8n.cloud) with an API Key, or a /webhook/... trigger URL.',
+        });
+        return;
+      }
+
       if (!apiKey) {
-        res.status(400).json({
+        res.json({
           ok: false,
           error: 'n8n API Key is required to authenticate against an external n8n instance.',
         });
@@ -1048,7 +1213,7 @@ export function createApiApp(): express.Express {
           }
         );
         if (!probeRes.ok) {
-          res.status(400).json({
+          res.json({
             ok: false,
             error: `External n8n instance responded with HTTP ${probeRes.status}. Check Instance URL and API key.`,
           });
@@ -1059,7 +1224,7 @@ export function createApiApp(): express.Express {
           message: `Connected to external n8n at ${parsedUrl.origin} (HTTP ${probeRes.status}).`,
         });
       } catch {
-        res.status(502).json({
+        res.json({
           ok: false,
           error: `Could not reach external n8n instance at ${parsedUrl.origin}.`,
         });
@@ -1071,14 +1236,14 @@ export function createApiApp(): express.Express {
       const botToken = typeof config.botToken === 'string' ? config.botToken.trim() : '';
       const channelId = typeof config.channelId === 'string' ? config.channelId.trim() : '';
       if (!botToken || !botToken.startsWith('xoxb-')) {
-        res.status(400).json({
+        res.json({
           ok: false,
           error: 'A valid Slack Bot Token starting with "xoxb-" is required.',
         });
         return;
       }
       if (!channelId) {
-        res.status(400).json({ ok: false, error: 'Target Slack Channel is required.' });
+        res.json({ ok: false, error: 'Target Slack Channel is required.' });
         return;
       }
       try {
@@ -1089,7 +1254,7 @@ export function createApiApp(): express.Express {
         });
         const slackJson = (await slackRes.json()) as { ok?: boolean; error?: string; team?: string };
         if (!slackJson.ok) {
-          res.status(400).json({
+          res.json({
             ok: false,
             error: `Slack auth failed: ${slackJson.error || 'invalid_auth'}`,
           });
@@ -1100,7 +1265,7 @@ export function createApiApp(): express.Express {
           message: `Verified Slack workspace "${slackJson.team || 'Connected'}" for channel ${channelId}.`,
         });
       } catch {
-        res.status(502).json({ ok: false, error: 'Unable to reach Slack API.' });
+        res.json({ ok: false, error: 'Unable to reach Slack API.' });
       }
       return;
     }
@@ -1111,13 +1276,13 @@ export function createApiApp(): express.Express {
       const username = typeof config.username === 'string' ? config.username.trim() : '';
       const password = typeof config.password === 'string' ? config.password.trim() : '';
       if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
-        res.status(400).json({ ok: false, error: 'Valid SMTP host and port are required.' });
+        res.json({ ok: false, error: 'Valid SMTP host and port are required.' });
         return;
       }
       if (!username || !password) {
-        res.status(400).json({
+        res.json({
           ok: false,
-          error: 'SMTP Username and App Password are required (use Google Workspace Gmail OAuth tab if you want zero-password sending).',
+          error: 'SMTP Username and App Password are required (or use n8n / Google Workspace Gmail OAuth).',
         });
         return;
       }
@@ -1136,14 +1301,14 @@ export function createApiApp(): express.Express {
       const privateKey =
         typeof config.privateKey === 'string' ? config.privateKey.trim() : '';
       if (!EMAIL_REGEX.test(email) || !email.endsWith('.gserviceaccount.com')) {
-        res.status(400).json({
+        res.json({
           ok: false,
           error: 'Valid Google Service Account email (*.gserviceaccount.com) is required.',
         });
         return;
       }
       if (!privateKey.includes('BEGIN PRIVATE KEY')) {
-        res.status(400).json({
+        res.json({
           ok: false,
           error: 'Valid PEM Private Key (-----BEGIN PRIVATE KEY-----) is required.',
         });
@@ -1156,7 +1321,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    res.status(400).json({ ok: false, error: 'Unsupported credential type.' });
+    res.json({ ok: false, error: 'Unsupported credential type.' });
   });
 
   app.all('/api/*', (_req, res) => {

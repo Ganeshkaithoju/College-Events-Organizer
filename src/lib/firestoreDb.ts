@@ -506,7 +506,8 @@ export async function deleteEventInFirestore(eventId: string): Promise<void> {
 export async function submitRegistrationToFirestore(
   payload: RegistrationPayload,
   source: 'public-form' | 'webhook-monitor' = 'public-form',
-  providedId?: string
+  providedId?: string,
+  emailSent = false
 ): Promise<StoredRegistration | null> {
   const regId = sanitizeId(
     providedId || `reg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -547,7 +548,7 @@ export async function submitRegistrationToFirestore(
     timestamp: (payload.timestamp || new Date().toISOString()).slice(0, 40),
     source,
     status: 'Confirmed',
-    emailSent: false,
+    emailSent: Boolean(emailSent),
     sheetSynced: false,
   };
 
