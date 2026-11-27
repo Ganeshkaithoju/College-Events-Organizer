@@ -1034,12 +1034,38 @@ export function createApiApp(): express.Express {
       ) ||
       events[0];
 
+    const resolvedEventId = requestedEventId || matchedEvent?.id || 'evt-general';
+    const resolvedEventName = requestedEventName || matchedEvent?.name || 'College Summit Event';
+    const normalizedEmail = String(body.email).trim().toLowerCase();
+
+    if (source === 'public-form') {
+      const existingDuplicate = registrations.find(
+        (r) =>
+          r.email.trim().toLowerCase() === normalizedEmail &&
+          (r.eventId === resolvedEventId ||
+            r.eventName.trim().toLowerCase() === resolvedEventName.trim().toLowerCase())
+      );
+      if (existingDuplicate) {
+        res.status(409).json({
+          status: 'error',
+          code: 409,
+          duplicate: true,
+          message: `You are already registered for ${resolvedEventName} with ${normalizedEmail}.`,
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+    }
+
     const newRecord: ServerRegistration = {
-      id: `reg-${Date.now().toString(36)}`,
-      eventId: requestedEventId || matchedEvent?.id || 'evt-general',
-      eventName: requestedEventName || matchedEvent?.name || 'College Summit Event',
+      id:
+        typeof body.registrationId === 'string' && body.registrationId.trim()
+          ? body.registrationId.trim().slice(0, 128)
+          : `reg-${Date.now().toString(36)}`,
+      eventId: resolvedEventId,
+      eventName: resolvedEventName,
       name: String(body.name).trim(),
-      email: String(body.email).trim(),
+      email: normalizedEmail,
       phone: String(body.phone).trim(),
       college: String(body.college).trim(),
       year: String(body.year).trim(),

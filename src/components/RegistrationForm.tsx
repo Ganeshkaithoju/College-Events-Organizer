@@ -8,7 +8,11 @@ import {
   formatEventDateRange,
   formatShortEventDate,
 } from '../data/eventContent';
-import { submitRegistrationToFirestore } from '../lib/firestoreDb';
+import {
+  DuplicateRegistrationError,
+  buildDeterministicRegistrationId,
+  submitRegistrationToFirestore,
+} from '../lib/firestoreDb';
 import { EventRecord, RegistrationPayload } from '../types/event';
 import ConfirmationView from './ConfirmationView';
 
@@ -203,19 +207,32 @@ export default function RegistrationForm({
     setIsSubmitting(true);
 
     try {
-      // Always post to the same-origin backend webhook so browser CORS is never triggered.
-      // Any external n8n webhook forwarding and SMTP email delivery happen server-side.
+      const deterministicRegId = buildDeterministicRegistrationId(
+        payload.eventId,
+        payload.email
+      );
+
+      // 1. Enforce unique (email, event) registration in Firestore first
+      // so duplicate submissions are blocked before webhook/email triggers.
+      await submitRegistrationToFirestore(
+        payload,
+        'public-form',
+        deterministicRegId
+      );
+
+      // 2. Post to same-origin backend webhook (server-side n8n & fallback check).
       const response = await fetch('/api/webhook/event-register', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, registrationId: deterministicRegId }),
       });
 
       const webhookJson = (await response.json().catch(() => null)) as {
         registrationId?: string;
         emailSent?: boolean;
+        duplicate?: boolean;
         message?: string;
         errors?: string[];
       } | null;
@@ -225,15 +242,11 @@ export default function RegistrationForm({
           webhookJson?.errors?.[0] ||
           webhookJson?.message ||
           `HTTP ${response.status}`;
+        if (response.status === 409 || webhookJson?.duplicate) {
+          throw new DuplicateRegistrationError(detail);
+        }
         throw new Error(detail);
       }
-
-      await submitRegistrationToFirestore(
-        payload,
-        'public-form',
-        webhookJson?.registrationId,
-        Boolean(webhookJson?.emailSent)
-      ).catch(() => null);
 
       onRegistrationComplete();
       setSubmittedData(payload);
@@ -247,6 +260,9 @@ export default function RegistrationForm({
         err instanceof Error && err.message
           ? err.message
           : 'Submission failed. Please try again.';
+      if (err instanceof DuplicateRegistrationError) {
+        setSubmitValidationMsg(msg);
+      }
       onErrorToast(msg);
     } finally {
       setIsSubmitting(false);

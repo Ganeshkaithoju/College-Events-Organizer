@@ -503,16 +503,34 @@ export async function deleteEventInFirestore(eventId: string): Promise<void> {
   }
 }
 
+export class DuplicateRegistrationError extends Error {
+  constructor(message = 'You are already registered for this event.') {
+    super(message);
+    this.name = 'DuplicateRegistrationError';
+  }
+}
+
+export function buildDeterministicRegistrationId(
+  eventId: string,
+  email: string
+): string {
+  const cleanEvent = sanitizeId(eventId).slice(0, 48);
+  const cleanEmail = normalizeAdminEmailId(email).slice(0, 70);
+  return `reg-${cleanEvent}-${cleanEmail}`.slice(0, 128);
+}
+
 export async function submitRegistrationToFirestore(
   payload: RegistrationPayload,
   source: 'public-form' | 'webhook-monitor' = 'public-form',
-  providedId?: string,
-  emailSent = false
+  providedId?: string
 ): Promise<StoredRegistration | null> {
-  const regId = sanitizeId(
-    providedId || `reg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-  );
   const cleanEventId = sanitizeId(payload.eventId);
+  const regId = sanitizeId(
+    providedId ||
+      (source === 'public-form'
+        ? buildDeterministicRegistrationId(cleanEventId, payload.email)
+        : `reg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`)
+  );
 
   const eventRef = doc(db, 'events', cleanEventId);
   let eventSnap;
@@ -526,6 +544,24 @@ export async function submitRegistrationToFirestore(
     return null;
   }
 
+  const regRef = doc(db, 'registrations', regId);
+  if (source === 'public-form') {
+    try {
+      const existingReg = await getDocFromServer(regRef);
+      if (existingReg.exists()) {
+        throw new DuplicateRegistrationError(
+          `You are already registered for ${payload.eventName || 'this event'} with ${payload.email.trim()}.`
+        );
+      }
+    } catch (err) {
+      if (err instanceof DuplicateRegistrationError) {
+        throw err;
+      }
+      // Non-admin public visitors cannot read registrations/{regId};
+      // Firestore security rules below atomically reject duplicate regId writes.
+    }
+  }
+
   const eventData = eventSnap.data();
   const currentCount = Number(eventData.registeredCount) || 0;
   const maxAttendees = Number(eventData.maxAttendees) || 250;
@@ -535,7 +571,7 @@ export async function submitRegistrationToFirestore(
     eventId: cleanEventId,
     eventName: payload.eventName.trim().slice(0, 160),
     name: payload.name.trim().slice(0, 120),
-    email: payload.email.trim().slice(0, 160),
+    email: payload.email.trim().toLowerCase().slice(0, 160),
     phone: payload.phone.trim().slice(0, 30),
     college: payload.college.trim().slice(0, 160),
     year: payload.year.trim().slice(0, 40),
@@ -548,13 +584,13 @@ export async function submitRegistrationToFirestore(
     timestamp: (payload.timestamp || new Date().toISOString()).slice(0, 40),
     source,
     status: 'Confirmed',
-    emailSent: Boolean(emailSent),
+    emailSent: false,
     sheetSynced: false,
   };
 
   try {
     const batch = writeBatch(db);
-    batch.set(doc(db, 'registrations', regId), record);
+    batch.set(regRef, record);
     if (!eventData.manuallyExpired && currentCount < maxAttendees) {
       batch.update(eventRef, {
         registeredCount: currentCount + 1,
@@ -563,7 +599,19 @@ export async function submitRegistrationToFirestore(
     }
     await batch.commit();
     return record;
-  } catch (error) {
+  } catch (error: unknown) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    if (
+      source === 'public-form' &&
+      (code === 'permission-denied' || code === 'already-exists')
+    ) {
+      throw new DuplicateRegistrationError(
+        `You are already registered for ${payload.eventName || 'this event'} with ${payload.email.trim()}.`
+      );
+    }
     handleFirestoreError(error, OperationType.WRITE, `registrations/${regId}`);
   }
 }
