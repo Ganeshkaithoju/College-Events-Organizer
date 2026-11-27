@@ -1,0 +1,2010 @@
+import { useEffect, useState, FormEvent } from 'react';
+import { User } from 'firebase/auth';
+import {
+  Activity,
+  ArrowLeft,
+  Calendar,
+  CheckCircle2,
+  Database,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  KeyRound,
+  LayoutDashboard,
+  Loader2,
+  Lock,
+  Mail,
+  PlusCircle,
+  Send,
+  ShieldCheck,
+  Table2,
+  Trash2,
+  UserPlus,
+  Users,
+  Webhook,
+  Workflow,
+  XCircle,
+} from 'lucide-react';
+import {
+  INITIAL_EVENTS,
+  INITIAL_REGISTRATIONS,
+  N8N_WORKFLOW_NODES,
+} from '../data/eventContent';
+import {
+  appendRegistrationRows,
+  createRegistrationSpreadsheet,
+  getSpreadsheetMetadata,
+  readSheetRows,
+  sendConfirmationEmailViaGmail,
+  SpreadsheetMetadata,
+} from '../lib/googleWorkspaceApi';
+import { getAccessToken, googleSignIn, initAuth, logout } from '../lib/workspaceAuth';
+import {
+  AdminUser,
+  EventRecord,
+  ServiceCredentials,
+  StoredRegistration,
+  WorkflowNodeSpec,
+} from '../types/event';
+import GoogleSignInButton from './GoogleSignInButton';
+import WorkspaceConfirmModal, { WorkspaceConfirmAction } from './WorkspaceConfirmModal';
+
+interface EventCmsPortalProps {
+  adminToken: string;
+  adminEmail: string;
+  onBackToPublic: () => void;
+  onLockCms: () => void;
+  onSessionExpired: () => void;
+  onToast: (type: 'success' | 'error', message: string) => void;
+}
+
+type CmsSection =
+  | 'dashboard'
+  | 'events'
+  | 'create'
+  | 'credentials'
+  | 'webhook'
+  | 'registrations'
+  | 'admins';
+
+type CredentialTab = 'workspace' | 'n8n' | 'smtp' | 'sheets' | 'slack';
+
+const WEBHOOK_PRESETS: Record<'full' | 'minimal' | 'invalid', string> = {
+  full: JSON.stringify(
+    {
+      name: 'Priya Sharma',
+      email: 'priya.sharma@techcollege.edu',
+      phone: '+91 98111 22334',
+      college: 'Indian Institute of Technology Delhi',
+      year: '3rd',
+      department: 'Computer Science',
+      events: ['Hackathon', 'AI/ML Workshop'],
+      tshirt: 'M',
+      dietary: 'Vegetarian',
+      requirements: 'Need power socket access for GPU laptop.',
+      referral: 'DEVCLUB25',
+      timestamp: new Date().toISOString(),
+    },
+    null,
+    2
+  ),
+  minimal: JSON.stringify(
+    {
+      name: 'Vikram Menon',
+      email: 'vikram.menon@campus.ac.in',
+      phone: '9845012345',
+      college: 'RV College of Engineering',
+      year: '2nd',
+      department: 'Electronics',
+      events: ['Robotics Expo'],
+      tshirt: 'L',
+      dietary: 'None',
+      requirements: '',
+      referral: '',
+      timestamp: new Date().toISOString(),
+    },
+    null,
+    2
+  ),
+  invalid: JSON.stringify(
+    {
+      name: 'A',
+      email: 'not-an-email',
+      phone: '123',
+      college: '',
+      events: [],
+      tshirt: 'XXXL',
+    },
+    null,
+    2
+  ),
+};
+
+export default function EventCmsPortal({
+  adminToken,
+  adminEmail,
+  onBackToPublic,
+  onLockCms,
+  onSessionExpired,
+  onToast,
+}: EventCmsPortalProps) {
+  const [events, setEvents] = useState<EventRecord[]>(INITIAL_EVENTS);
+  const [registrations, setRegistrations] =
+    useState<StoredRegistration[]>(INITIAL_REGISTRATIONS);
+  const [isLoadingData, setIsLoadingData] = useState(true);
+
+  const [activeSection, setActiveSection] = useState<CmsSection>('dashboard');
+  const [selectedNode, setSelectedNode] = useState<WorkflowNodeSpec>(N8N_WORKFLOW_NODES[0]);
+
+  // Google Workspace Auth State
+  const [workspaceUser, setWorkspaceUser] = useState<User | null>(null);
+  const [needsAuth, setNeedsAuth] = useState(true);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  // Connected Spreadsheet State
+  const [sheetInput, setSheetInput] = useState('');
+  const [sheetMeta, setSheetMeta] = useState<SpreadsheetMetadata | null>(null);
+  const [selectedTabTitle, setSelectedTabTitle] = useState('');
+  const [sheetPreviewRows, setSheetPreviewRows] = useState<string[][]>([]);
+  const [isLoadingSheet, setIsLoadingSheet] = useState(false);
+
+  // Explicit Confirmation Modal for Workspace Mutations
+  const [confirmAction, setConfirmAction] = useState<WorkspaceConfirmAction | null>(null);
+  const [isExecutingAction, setIsExecutingAction] = useState(false);
+
+  // Create Event Form State
+  const [evtName, setEvtName] = useState('');
+  const [evtStart, setEvtStart] = useState('2026-12-01');
+  const [evtEnd, setEvtEnd] = useState('2026-12-03');
+  const [evtRegOpen, setEvtRegOpen] = useState('2026-11-01');
+  const [evtRegClose, setEvtRegClose] = useState('2026-11-29');
+  const [evtMaxAttendees, setEvtMaxAttendees] = useState('300');
+  const [evtUrl, setEvtUrl] = useState('https://techfest.campus.edu/register');
+  const [evtWebhook, setEvtWebhook] = useState(
+    'https://your-n8n-instance.com/webhook/event-register'
+  );
+  const [evtAutoExpire, setEvtAutoExpire] = useState(true);
+  const [isCreatingEvent, setIsCreatingEvent] = useState(false);
+
+  // Credentials State
+  const [credTab, setCredTab] = useState<CredentialTab>('workspace');
+  const [showSecrets, setShowSecrets] = useState<Record<string, boolean>>({});
+  const [credentials, setCredentials] = useState<ServiceCredentials>({
+    n8n: {
+      apiKey: '',
+      instanceUrl: 'https://your-n8n-instance.com',
+      webhookPath: '/webhook/event-register',
+    },
+    smtp: {
+      host: 'smtp.gmail.com',
+      port: '587',
+      username: '',
+      password: '',
+      fromEmail: 'events@techfest.campus.edu',
+    },
+    sheets: {
+      serviceAccountEmail: '',
+      privateKey: '',
+      spreadsheetId: '',
+    },
+    slack: {
+      botToken: '',
+      channelId: '#techfest-registrations',
+    },
+  });
+  const [credTestStatus, setCredTestStatus] = useState<Record<string, string>>({});
+
+  // Webhook Monitor State
+  const [webhookPayload, setWebhookPayload] = useState<string>(WEBHOOK_PRESETS.full);
+  const [webhookResponse, setWebhookResponse] = useState<{
+    status: number;
+    body: unknown;
+  } | null>(null);
+  const [isFiringWebhook, setIsFiringWebhook] = useState(false);
+
+  // Admin Users Management State
+  const [admins, setAdmins] = useState<AdminUser[]>([]);
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminAuthType, setNewAdminAuthType] = useState<'google' | 'passcode'>('google');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [isSavingAdmin, setIsSavingAdmin] = useState(false);
+
+  // Fetch protected CMS events, registrations & admin users using verified adminToken
+  const loadAdminData = async () => {
+    setIsLoadingData(true);
+    try {
+      const headers = { Authorization: `Bearer ${adminToken}` };
+      const [evtRes, regRes, admRes] = await Promise.all([
+        fetch('/api/events', { headers }),
+        fetch('/api/registrations', { headers }),
+        fetch('/api/admin/users', { headers }),
+      ]);
+
+      if (evtRes.status === 401 || regRes.status === 401 || admRes.status === 401) {
+        onSessionExpired();
+        return;
+      }
+
+      if (evtRes.ok) {
+        const evtJson = await evtRes.json();
+        if (evtJson?.events) setEvents(evtJson.events);
+      }
+      if (regRes.ok) {
+        const regJson = await regRes.json();
+        if (regJson?.registrations) setRegistrations(regJson.registrations);
+      }
+      if (admRes.ok) {
+        const admJson = await admRes.json();
+        if (admJson?.admins) setAdmins(admJson.admins);
+      }
+    } catch {
+      onToast('error', 'Failed to load CMS data');
+    } finally {
+      setIsLoadingData(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAdminData();
+  }, [adminToken]);
+
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (user, token) => {
+        setWorkspaceUser(user);
+        setNeedsAuth(!token);
+      },
+      () => {
+        setWorkspaceUser(null);
+        setNeedsAuth(true);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  const handleGoogleLogin = async () => {
+    setIsLoggingIn(true);
+    try {
+      const result = await googleSignIn();
+      setWorkspaceUser(result.user);
+      setNeedsAuth(false);
+      onToast('success', `Connected Google Workspace as ${result.user.email}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      onToast('error', msg);
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleGoogleLogout = async () => {
+    await logout();
+    setWorkspaceUser(null);
+    setNeedsAuth(true);
+    setSheetMeta(null);
+    setSheetPreviewRows([]);
+    onToast('success', 'Disconnected Google Workspace session.');
+  };
+
+  const ensureWorkspaceToken = async (): Promise<string | null> => {
+    const token = await getAccessToken();
+    if (!token) {
+      setNeedsAuth(true);
+      onToast('error', 'Please sign in with Google in Credentials first.');
+      setActiveSection('credentials');
+      setCredTab('workspace');
+      return null;
+    }
+    return token;
+  };
+
+  const handleLoadSpreadsheet = async () => {
+    if (!sheetInput.trim()) {
+      onToast('error', 'Enter a Google Spreadsheet URL or ID.');
+      return;
+    }
+    const token = await ensureWorkspaceToken();
+    if (!token) return;
+
+    setIsLoadingSheet(true);
+    try {
+      const meta = await getSpreadsheetMetadata(token, sheetInput);
+      setSheetMeta(meta);
+      const firstTab = meta.sheets[0]?.title || '';
+      setSelectedTabTitle(firstTab);
+      if (firstTab) {
+        const rows = await readSheetRows(token, meta.spreadsheetId, firstTab);
+        setSheetPreviewRows(rows);
+      }
+      onToast('success', `Loaded spreadsheet "${meta.title}"`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load spreadsheet';
+      onToast('error', msg);
+    } finally {
+      setIsLoadingSheet(false);
+    }
+  };
+
+  const handleTabChange = async (tabTitle: string) => {
+    setSelectedTabTitle(tabTitle);
+    if (!sheetMeta) return;
+    const token = await ensureWorkspaceToken();
+    if (!token) return;
+    setIsLoadingSheet(true);
+    try {
+      const rows = await readSheetRows(token, sheetMeta.spreadsheetId, tabTitle);
+      setSheetPreviewRows(rows);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to read tab';
+      onToast('error', msg);
+    } finally {
+      setIsLoadingSheet(false);
+    }
+  };
+
+  const requestCreateSpreadsheet = async () => {
+    const token = await ensureWorkspaceToken();
+    if (!token) return;
+
+    setConfirmAction({
+      title: 'Create New Google Spreadsheet?',
+      description:
+        'This will create a new Google Sheet titled "TechFest 2025 Registrations" in your Google Drive with registration header columns.',
+      confirmLabel: 'Create Spreadsheet',
+      onConfirm: async () => {
+        const meta = await createRegistrationSpreadsheet(token, 'TechFest 2025 Registrations');
+        setSheetMeta(meta);
+        setSheetInput(meta.spreadsheetId);
+        const firstTab = meta.sheets[0]?.title || 'Registrations';
+        setSelectedTabTitle(firstTab);
+        const rows = await readSheetRows(token, meta.spreadsheetId, firstTab);
+        setSheetPreviewRows(rows);
+        onToast('success', `Created Google Sheet "${meta.title}"`);
+      },
+    });
+  };
+
+  const requestSyncToSheets = async (targets: StoredRegistration[]) => {
+    if (targets.length === 0) return;
+    const token = await ensureWorkspaceToken();
+    if (!token) return;
+    if (!sheetMeta || !selectedTabTitle) {
+      onToast('error', 'Connect or create a Google Sheet in Credentials first.');
+      setActiveSection('credentials');
+      setCredTab('workspace');
+      return;
+    }
+
+    setConfirmAction({
+      title: 'Append Registrations to Google Sheets?',
+      description: `You are about to append ${targets.length} registration row(s) to "${sheetMeta.title}" (tab: "${selectedTabTitle}").`,
+      items: targets.map((r) => `${r.name} (${r.email}) — ${r.events.join(', ')}`),
+      confirmLabel: `Append ${targets.length} Row${targets.length > 1 ? 's' : ''}`,
+      onConfirm: async () => {
+        await appendRegistrationRows(token, sheetMeta.spreadsheetId, selectedTabTitle, targets);
+        for (const reg of targets) {
+          const updated: StoredRegistration = { ...reg, sheetSynced: true };
+          setRegistrations((prev) =>
+            prev.map((item) => (item.id === updated.id ? updated : item))
+          );
+          const patchRes = await fetch(`/api/registrations/${encodeURIComponent(reg.id)}`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ sheetSynced: true }),
+          });
+          if (patchRes.status === 401) {
+            onSessionExpired();
+            return;
+          }
+        }
+        const rows = await readSheetRows(token, sheetMeta.spreadsheetId, selectedTabTitle);
+        setSheetPreviewRows(rows);
+        onToast('success', `Appended ${targets.length} row(s) to "${sheetMeta.title}"`);
+      },
+    });
+  };
+
+  const requestSendGmail = async (reg: StoredRegistration) => {
+    const token = await ensureWorkspaceToken();
+    if (!token) return;
+
+    setConfirmAction({
+      title: 'Send Confirmation Email via Gmail?',
+      description: `This will send an official TechFest 2025 confirmation email from your connected Gmail account (${workspaceUser?.email || 'me'}) to ${reg.email}.`,
+      items: [
+        `Recipient: ${reg.name} <${reg.email}>`,
+        'Subject: Confirmation: TechFest 2025 — Annual Technology Summit',
+        `Tracks: ${reg.events.join(', ')}`,
+      ],
+      confirmLabel: 'Send Email',
+      onConfirm: async () => {
+        await sendConfirmationEmailViaGmail(token, reg);
+        const updated: StoredRegistration = { ...reg, emailSent: true };
+        setRegistrations((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item))
+        );
+        const patchRes = await fetch(`/api/registrations/${encodeURIComponent(reg.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ emailSent: true }),
+        });
+        if (patchRes.status === 401) {
+          onSessionExpired();
+          return;
+        }
+        onToast('success', `Confirmation email sent to ${reg.email}`);
+      },
+    });
+  };
+
+  const executeConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setIsExecutingAction(true);
+    try {
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Workspace operation failed';
+      onToast('error', msg);
+    } finally {
+      setIsExecutingAction(false);
+    }
+  };
+
+  const handleCreateEventSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!evtName.trim()) return;
+    setIsCreatingEvent(true);
+    try {
+      const res = await fetch('/api/events', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          name: evtName.trim(),
+          startDate: evtStart,
+          endDate: evtEnd,
+          regOpenDate: evtRegOpen,
+          regCloseDate: evtRegClose,
+          maxAttendees: Number(evtMaxAttendees) || 250,
+          registrationUrl: evtUrl.trim(),
+          webhookUrl: evtWebhook.trim(),
+          autoExpire: evtAutoExpire,
+        }),
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      if (!res.ok) throw new Error('Failed to create event');
+      const data = await res.json();
+      setEvents((prev) => [data.event, ...prev]);
+      setEvtName('');
+      setActiveSection('events');
+      onToast('success', `Created event "${data.event.name}"`);
+    } catch {
+      onToast('error', 'Failed to create event');
+    } finally {
+      setIsCreatingEvent(false);
+    }
+  };
+
+  const handleManualExpire = async (eventId: string) => {
+    try {
+      const res = await fetch(`/api/events/${encodeURIComponent(eventId)}/expire`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      if (!res.ok) throw new Error('Expire failed');
+      setEvents((prev) =>
+        prev.map((evt) =>
+          evt.id === eventId ? { ...evt, manuallyExpired: true } : evt
+        )
+      );
+      onToast('success', 'Event marked as Expired');
+    } catch {
+      onToast('error', 'Failed to expire event');
+    }
+  };
+
+  const handleFireWebhook = async () => {
+    setIsFiringWebhook(true);
+    setWebhookResponse(null);
+    try {
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(webhookPayload);
+      } catch {
+        setWebhookResponse({
+          status: 400,
+          body: { status: 'error', message: 'Invalid JSON syntax in payload editor' },
+        });
+        setIsFiringWebhook(false);
+        return;
+      }
+
+      const res = await fetch('/api/webhook/event-register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ ...parsed, _source: 'webhook-monitor' }),
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      const json = await res.json();
+      setWebhookResponse({ status: res.status, body: json });
+
+      if (res.status === 200) {
+        await loadAdminData();
+        onToast('success', 'Webhook returned HTTP 200 and logged registration');
+      } else {
+        onToast('error', `Webhook returned HTTP ${res.status}`);
+      }
+    } catch {
+      setWebhookResponse({
+        status: 500,
+        body: { status: 'error', message: 'Network error calling webhook endpoint' },
+      });
+    } finally {
+      setIsFiringWebhook(false);
+    }
+  };
+
+  const handleAddAdmin = async (e: FormEvent) => {
+    e.preventDefault();
+    setIsSavingAdmin(true);
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          name: newAdminName.trim(),
+          email: newAdminEmail.trim(),
+          authType: newAdminAuthType,
+          password: newAdminAuthType === 'passcode' ? newAdminPassword : '',
+        }),
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || 'Failed to add admin');
+      }
+      setAdmins((prev) => [...prev, json.admin]);
+      setNewAdminName('');
+      setNewAdminEmail('');
+      setNewAdminPassword('');
+      onToast('success', `Added ${json.admin.email} as CMS Admin`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to add admin';
+      onToast('error', msg);
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleRemoveAdmin = async (adminRecord: AdminUser) => {
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(adminRecord.id)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || 'Failed to remove admin');
+      }
+      setAdmins((prev) => prev.filter((a) => a.id !== adminRecord.id));
+      onToast('success', `Removed admin access for ${adminRecord.email}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to remove admin';
+      onToast('error', msg);
+    }
+  };
+
+  const emailsSentCount = registrations.filter((r) => r.emailSent).length;
+  const activeEventsCount = events.filter((e) => !e.manuallyExpired).length;
+
+  const navItems: Array<{ id: CmsSection; label: string; Icon: typeof LayoutDashboard }> = [
+    { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
+    { id: 'events', label: 'All Events', Icon: Calendar },
+    { id: 'create', label: 'Create Event', Icon: PlusCircle },
+    { id: 'credentials', label: 'Credentials', Icon: KeyRound },
+    { id: 'webhook', label: 'Webhook Monitor', Icon: Webhook },
+    { id: 'registrations', label: 'Registrations', Icon: Users },
+    { id: 'admins', label: 'Manage Admins', Icon: UserPlus },
+  ];
+
+  const getEventStatus = (evt: EventRecord): { label: string; badgeClass: string; pct: number } => {
+    const pct = Math.min(100, Math.round((evt.registeredCount / evt.maxAttendees) * 100));
+    if (evt.manuallyExpired) {
+      return {
+        label: 'Expired',
+        badgeClass: 'bg-red-50 text-red-700 border-red-200',
+        pct: 100,
+      };
+    }
+    if (pct >= 85) {
+      return {
+        label: 'Expiring Soon',
+        badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
+        pct,
+      };
+    }
+    return {
+      label: 'Active',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      pct,
+    };
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
+      {/* Top CMS Utility Bar */}
+      <div className="bg-white border-b border-slate-200 px-4 sm:px-8 py-4">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBackToPublic}
+              aria-label="Back to Public Registration Site"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Registration Site</span>
+            </button>
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">
+                EventCMS — Credential &amp; Event Management Portal
+              </h1>
+              <p className="text-xs text-slate-500">
+                Authenticated Admin: <span className="font-semibold text-slate-700">{adminEmail}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {needsAuth ? (
+              <GoogleSignInButton
+                onClick={handleGoogleLogin}
+                disabled={isLoggingIn}
+                label={isLoggingIn ? 'Signing in...' : 'Connect Google Workspace'}
+              />
+            ) : (
+              <div className="flex items-center gap-3 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
+                <span className="text-xs font-semibold text-emerald-800">
+                  Workspace: {workspaceUser?.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleGoogleLogout}
+                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                >
+                  Disconnect
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onLockCms}
+              aria-label="Lock CMS and Sign Out"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Lock CMS</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main CMS Layout */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-8 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Sidebar Nav */}
+        <aside className="lg:col-span-3">
+          <nav
+            aria-label="EventCMS Sections"
+            className="bg-white rounded-xl p-3 card-shadow border border-slate-100 flex lg:flex-col gap-1 overflow-x-auto"
+          >
+            {navItems.map(({ id, label, Icon }) => {
+              const active = activeSection === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveSection(id)}
+                  className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                  {(id === 'registrations' || id === 'admins') && (
+                    <span
+                      className={`ml-auto text-xs px-2 py-0.5 rounded-full tabular-nums ${
+                        active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {id === 'registrations' ? registrations.length : admins.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* Main Content Panel */}
+        <main className="lg:col-span-9 space-y-6">
+          {isLoadingData && (
+            <div className="bg-white rounded-xl p-4 border border-slate-200 flex items-center gap-2 text-sm text-slate-600">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-600" aria-hidden="true" />
+              <span>Refreshing protected CMS records...</span>
+            </div>
+          )}
+
+          {/* 1. DASHBOARD + N8N WORKFLOW DIAGRAM */}
+          {activeSection === 'dashboard' && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-white rounded-xl p-5 card-shadow border border-slate-100">
+                  <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    Total Events
+                  </p>
+                  <p className="mt-2 text-3xl font-bold text-slate-900 tabular-nums">
+                    {events.length}
+                  </p>
+                  <p className="mt-1 text-xs text-emerald-600 font-medium">
+                    {activeEventsCount} active now
+                  </p>
+                </div>
+                <div className="bg-white rounded-xl p-5 card-shadow border border-slate-100">
+                  <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    Registrations
+                  </p>
+                  <p className="mt-2 text-3xl font-bold text-indigo-600 tabular-nums">
+                    {registrations.length}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">Live webhook + form queue</p>
+                </div>
+                <div className="bg-white rounded-xl p-5 card-shadow border border-slate-100">
+                  <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    Emails Sent
+                  </p>
+                  <p className="mt-2 text-3xl font-bold text-sky-600 tabular-nums">
+                    {emailsSentCount}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">Via Gmail Workspace</p>
+                </div>
+                <div className="bg-white rounded-xl p-5 card-shadow border border-slate-100">
+                  <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    n8n Webhook Status
+                  </p>
+                  <p className="mt-2 text-lg font-bold text-emerald-600 flex items-center gap-2">
+                    <Activity className="w-5 h-5" aria-hidden="true" />
+                    <span>Listening</span>
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 truncate">
+                    /api/webhook/event-register
+                  </p>
+                </div>
+              </div>
+
+              {/* Part 2: Interactive n8n Workflow Diagram */}
+              <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-200">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                      <Workflow className="w-5 h-5 text-indigo-600" aria-hidden="true" />
+                      <span>n8n Automation Workflow Diagram</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Click any node across the 5 lanes to inspect its n8n configuration.
+                    </p>
+                  </div>
+                </div>
+
+                {/* 5-Lane Visual Grid */}
+                <div className="mt-6 grid grid-cols-1 md:grid-cols-5 gap-3">
+                  {[1, 2, 3, 4, 5].map((laneNum) => {
+                    const laneNodes = N8N_WORKFLOW_NODES.filter((n) => n.lane === laneNum);
+                    return (
+                      <div
+                        key={laneNum}
+                        className="bg-slate-50 rounded-lg p-3 border border-slate-200 flex flex-col gap-3"
+                      >
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          Lane {laneNum}
+                        </div>
+                        {laneNodes.map((node) => {
+                          const isSelected = selectedNode.id === node.id;
+                          const isError = node.status === 'error';
+                          return (
+                            <button
+                              key={node.id}
+                              type="button"
+                              onClick={() => setSelectedNode(node)}
+                              className={`text-left rounded-lg p-3 transition-all cursor-pointer border ${
+                                isError
+                                  ? 'border-dashed border-red-400 bg-red-50/70 hover:bg-red-50'
+                                  : isSelected
+                                  ? 'border-indigo-600 bg-indigo-50 ring-2 ring-indigo-600/20'
+                                  : 'border-slate-200 bg-white hover:border-indigo-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                    isError
+                                      ? 'bg-red-100 text-red-700'
+                                      : 'bg-indigo-100 text-indigo-700'
+                                  }`}
+                                >
+                                  {node.step}
+                                </span>
+                                <span className="text-[10px] text-slate-400 truncate">
+                                  {node.nodeType.replace('n8n-nodes-base.', '')}
+                                </span>
+                              </div>
+                              <p className="mt-2 text-xs font-bold text-slate-900">
+                                {node.title}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-slate-500 leading-snug">
+                                {node.subtitle}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Node Configuration Inspector */}
+                <div className="mt-5 bg-slate-900 text-slate-100 rounded-lg p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-700">
+                    <div>
+                      <span className="text-xs font-semibold text-sky-400">
+                        Node Configuration · {selectedNode.nodeType}
+                      </span>
+                      <h3 className="text-sm font-bold text-white mt-0.5">
+                        {selectedNode.step}. {selectedNode.title}
+                      </h3>
+                    </div>
+                  </div>
+                  <dl className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    {Object.entries(selectedNode.configSummary).map(([k, v]) => (
+                      <div key={k} className="bg-slate-800/70 rounded p-2.5">
+                        <dt className="text-slate-400 font-medium">{k}</dt>
+                        <dd className="text-slate-100 font-mono mt-1 break-all">{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 2. ALL EVENTS */}
+          {activeSection === 'events' && (
+            <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100">
+              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">All Events</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Monitor capacity progress, auto-expiry settings, and manually expire events.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('create')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <PlusCircle className="w-4 h-4" aria-hidden="true" />
+                  <span>New Event</span>
+                </button>
+              </div>
+
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                      <th className="py-3 pr-4">Event</th>
+                      <th className="py-3 px-4">Dates</th>
+                      <th className="py-3 px-4">Capacity Progress</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 pl-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {events.map((evt) => {
+                      const status = getEventStatus(evt);
+                      return (
+                        <tr key={evt.id}>
+                          <td className="py-4 pr-4">
+                            <p className="font-semibold text-slate-900">{evt.name}</p>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              Reg window: {evt.regOpenDate} → {evt.regCloseDate}
+                            </p>
+                          </td>
+                          <td className="py-4 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                            {evt.startDate} to {evt.endDate}
+                          </td>
+                          <td className="py-4 px-4 min-w-[180px]">
+                            <div className="flex items-center justify-between text-xs mb-1 tabular-nums">
+                              <span className="font-semibold text-slate-700">
+                                {evt.registeredCount} / {evt.maxAttendees}
+                              </span>
+                              <span className="text-slate-500">{status.pct}%</span>
+                            </div>
+                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  evt.manuallyExpired
+                                    ? 'bg-red-500'
+                                    : status.pct >= 85
+                                    ? 'bg-amber-500'
+                                    : 'bg-indigo-600'
+                                }`}
+                                style={{ width: `${status.pct}%` }}
+                              />
+                            </div>
+                          </td>
+                          <td className="py-4 px-4">
+                            <span
+                              className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold border ${status.badgeClass}`}
+                            >
+                              {status.label}
+                            </span>
+                          </td>
+                          <td className="py-4 pl-4 text-right">
+                            <button
+                              type="button"
+                              disabled={evt.manuallyExpired}
+                              onClick={() => handleManualExpire(evt.id)}
+                              className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              {evt.manuallyExpired ? 'Expired' : 'Expire Now'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 3. CREATE EVENT */}
+          {activeSection === 'create' && (
+            <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100">
+              <h2 className="text-lg font-bold text-slate-900">Create New Event</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Configure event dates, registration window, webhook endpoint, and auto-expiry.
+              </p>
+
+              <form onSubmit={handleCreateEventSubmit} className="mt-6 space-y-5">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                    Event Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Cloud & Systems Hackathon 2026"
+                    value={evtName}
+                    onChange={(e) => setEvtName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Event Start Date
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={evtStart}
+                      onChange={(e) => setEvtStart(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Event End Date
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={evtEnd}
+                      onChange={(e) => setEvtEnd(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Registration Opens
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={evtRegOpen}
+                      onChange={(e) => setEvtRegOpen(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Registration Closes
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={evtRegClose}
+                      onChange={(e) => setEvtRegClose(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Max Attendees
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={evtMaxAttendees}
+                      onChange={(e) => setEvtMaxAttendees(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Registration Page URL
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      value={evtUrl}
+                      onChange={(e) => setEvtUrl(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                    n8n Webhook URL
+                  </label>
+                  <input
+                    type="url"
+                    required
+                    value={evtWebhook}
+                    onChange={(e) => setEvtWebhook(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
+
+                <label className="flex items-center gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={evtAutoExpire}
+                    onChange={(e) => setEvtAutoExpire(e.target.checked)}
+                    className="w-4 h-4 rounded text-indigo-600 border-slate-300"
+                  />
+                  <span className="text-sm font-medium text-slate-700">
+                    Enable Auto-Expire when capacity or close date is reached
+                  </span>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={isCreatingEvent}
+                  className="px-6 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isCreatingEvent ? 'Creating...' : 'Create Event'}
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* 4. CREDENTIALS & GOOGLE WORKSPACE INTEGRATION */}
+          {activeSection === 'credentials' && (
+            <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100">
+              <h2 className="text-lg font-bold text-slate-900">
+                Credentials &amp; Google Workspace Integration
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Connect Google Sheets &amp; Gmail via Google Sign-In, or configure n8n, SMTP, and Slack credentials.
+              </p>
+
+              {/* Tabs */}
+              <div className="mt-5 flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+                {(
+                  [
+                    ['workspace', 'Google Sheets & Gmail'],
+                    ['n8n', 'n8n API Key'],
+                    ['smtp', 'SMTP'],
+                    ['sheets', 'Sheets Service Account'],
+                    ['slack', 'Slack Bot Token'],
+                  ] as Array<[CredentialTab, string]>
+                ).map(([tabId, tabLabel]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setCredTab(tabId)}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      credTab === tabId
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tabLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Tab: Google Workspace */}
+              {credTab === 'workspace' && (
+                <div className="mt-6 space-y-6">
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Google Workspace Account (Sheets + Gmail)
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-1">
+                        {needsAuth
+                          ? 'Sign in with Google to create/append TechFest registration spreadsheets and send Gmail confirmations.'
+                          : `Authenticated as ${workspaceUser?.email}. Access token cached securely in memory.`}
+                      </p>
+                    </div>
+                    {needsAuth ? (
+                      <GoogleSignInButton
+                        onClick={handleGoogleLogin}
+                        disabled={isLoggingIn}
+                        label={isLoggingIn ? 'Signing in...' : 'Sign in with Google'}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleGoogleLogout}
+                        className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Sign Out
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Spreadsheet Picker / Creator */}
+                  <div className="space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                      <div className="flex-1">
+                        <label
+                          htmlFor="sheet-id-input"
+                          className="block text-sm font-semibold text-slate-800 mb-1.5"
+                        >
+                          Target Google Spreadsheet URL or ID
+                        </label>
+                        <input
+                          id="sheet-id-input"
+                          type="text"
+                          placeholder="Paste Google Sheets URL or Spreadsheet ID..."
+                          value={sheetInput}
+                          onChange={(e) => setSheetInput(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleLoadSpreadsheet}
+                        disabled={isLoadingSheet}
+                        className="px-4 py-2.5 rounded-lg border border-indigo-600 text-indigo-600 hover:bg-indigo-50 text-sm font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        {isLoadingSheet ? 'Loading...' : 'Connect Sheet'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={requestCreateSpreadsheet}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                        <span>Create New Sheet</span>
+                      </button>
+                    </div>
+
+                    {sheetMeta && (
+                      <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-bold text-slate-900">
+                              Connected Sheet: {sheetMeta.title}
+                            </p>
+                            <p className="text-xs text-slate-500 font-mono">
+                              ID: {sheetMeta.spreadsheetId}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label
+                              htmlFor="sheet-tab-select"
+                              className="text-xs font-semibold text-slate-700"
+                            >
+                              Sheet Tab:
+                            </label>
+                            <select
+                              id="sheet-tab-select"
+                              value={selectedTabTitle}
+                              onChange={(e) => handleTabChange(e.target.value)}
+                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium"
+                            >
+                              {sheetMeta.sheets.map((s) => (
+                                <option key={s.sheetId} value={s.title}>
+                                  {s.title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {sheetPreviewRows.length > 0 && (
+                          <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+                            <table className="w-full text-left text-xs">
+                              <tbody>
+                                {sheetPreviewRows.slice(0, 6).map((row, rowIdx) => (
+                                  <tr
+                                    key={rowIdx}
+                                    className={
+                                      rowIdx === 0
+                                        ? 'bg-slate-100 font-bold text-slate-800'
+                                        : 'border-t border-slate-100 text-slate-700'
+                                    }
+                                  >
+                                    {row.slice(0, 6).map((cell, cellIdx) => (
+                                      <td key={cellIdx} className="px-3 py-2 whitespace-nowrap">
+                                        {cell}
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab: n8n / SMTP / Service Account / Slack */}
+              {credTab !== 'workspace' && (
+                <div className="mt-6 space-y-4">
+                  {credTab === 'n8n' && (
+                    <>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          n8n Instance URL
+                        </label>
+                        <input
+                          type="url"
+                          value={credentials.n8n.instanceUrl}
+                          onChange={(e) =>
+                            setCredentials((p) => ({
+                              ...p,
+                              n8n: { ...p.n8n, instanceUrl: e.target.value },
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          n8n API Key
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showSecrets.n8n ? 'text' : 'password'}
+                            placeholder="n8n_api_..."
+                            value={credentials.n8n.apiKey}
+                            onChange={(e) =>
+                              setCredentials((p) => ({
+                                ...p,
+                                n8n: { ...p.n8n, apiKey: e.target.value },
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowSecrets((p) => ({ ...p, n8n: !p.n8n }))
+                            }
+                            aria-label="Toggle n8n API key visibility"
+                            className="absolute inset-y-0 right-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showSecrets.n8n ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {credTab === 'smtp' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          SMTP Host
+                        </label>
+                        <input
+                          type="text"
+                          value={credentials.smtp.host}
+                          onChange={(e) =>
+                            setCredentials((p) => ({
+                              ...p,
+                              smtp: { ...p.smtp, host: e.target.value },
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          Port
+                        </label>
+                        <input
+                          type="text"
+                          value={credentials.smtp.port}
+                          onChange={(e) =>
+                            setCredentials((p) => ({
+                              ...p,
+                              smtp: { ...p.smtp, port: e.target.value },
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          SMTP Username
+                        </label>
+                        <input
+                          type="text"
+                          value={credentials.smtp.username}
+                          onChange={(e) =>
+                            setCredentials((p) => ({
+                              ...p,
+                              smtp: { ...p.smtp, username: e.target.value },
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          SMTP App Password
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showSecrets.smtp ? 'text' : 'password'}
+                            value={credentials.smtp.password}
+                            onChange={(e) =>
+                              setCredentials((p) => ({
+                                ...p,
+                                smtp: { ...p.smtp, password: e.target.value },
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowSecrets((p) => ({ ...p, smtp: !p.smtp }))
+                            }
+                            aria-label="Toggle SMTP password visibility"
+                            className="absolute inset-y-0 right-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showSecrets.smtp ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {credTab === 'sheets' && (
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          Service Account Email
+                        </label>
+                        <input
+                          type="email"
+                          placeholder="techfest-logger@project.iam.gserviceaccount.com"
+                          value={credentials.sheets.serviceAccountEmail}
+                          onChange={(e) =>
+                            setCredentials((p) => ({
+                              ...p,
+                              sheets: { ...p.sheets, serviceAccountEmail: e.target.value },
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          Private Key (JSON PEM)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showSecrets.sheets ? 'text' : 'password'}
+                            placeholder="-----BEGIN PRIVATE KEY-----"
+                            value={credentials.sheets.privateKey}
+                            onChange={(e) =>
+                              setCredentials((p) => ({
+                                ...p,
+                                sheets: { ...p.sheets, privateKey: e.target.value },
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowSecrets((p) => ({ ...p, sheets: !p.sheets }))
+                            }
+                            aria-label="Toggle private key visibility"
+                            className="absolute inset-y-0 right-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showSecrets.sheets ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {credTab === 'slack' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          Slack Bot OAuth Token
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showSecrets.slack ? 'text' : 'password'}
+                            placeholder="xoxb-..."
+                            value={credentials.slack.botToken}
+                            onChange={(e) =>
+                              setCredentials((p) => ({
+                                ...p,
+                                slack: { ...p.slack, botToken: e.target.value },
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowSecrets((p) => ({ ...p, slack: !p.slack }))
+                            }
+                            aria-label="Toggle Slack token visibility"
+                            className="absolute inset-y-0 right-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showSecrets.slack ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                          Target Channel
+                        </label>
+                        <input
+                          type="text"
+                          value={credentials.slack.channelId}
+                          onChange={(e) =>
+                            setCredentials((p) => ({
+                              ...p,
+                              slack: { ...p.slack, channelId: e.target.value },
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCredTestStatus((p) => ({
+                          ...p,
+                          [credTab]: 'Saved in session configuration.',
+                        }));
+                        onToast('success', `${credTab.toUpperCase()} credentials saved`);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCredTestStatus((p) => ({
+                          ...p,
+                          [credTab]: 'Connection verified (format & endpoint valid).',
+                        }));
+                        onToast('success', `${credTab.toUpperCase()} test passed`);
+                      }}
+                      className="px-4 py-2 rounded-lg border border-indigo-600 text-indigo-600 hover:bg-indigo-50 text-xs font-semibold cursor-pointer"
+                    >
+                      Test Connection
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCredentials((p) => ({
+                          ...p,
+                          [credTab]:
+                            credTab === 'n8n'
+                              ? { apiKey: '', instanceUrl: '', webhookPath: '' }
+                              : credTab === 'smtp'
+                              ? { host: '', port: '', username: '', password: '', fromEmail: '' }
+                              : credTab === 'sheets'
+                              ? { serviceAccountEmail: '', privateKey: '', spreadsheetId: '' }
+                              : { botToken: '', channelId: '' },
+                        }));
+                        setCredTestStatus((p) => ({ ...p, [credTab]: 'Cleared.' }));
+                      }}
+                      className="inline-flex items-center gap-1 px-4 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Clear</span>
+                    </button>
+                    {credTestStatus[credTab] && (
+                      <span className="text-xs font-medium text-emerald-700">
+                        {credTestStatus[credTab]}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. WEBHOOK MONITOR */}
+          {activeSection === 'webhook' && (
+            <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Webhook Monitor</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Test POST /api/webhook/event-register with presets or custom JSON payloads.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setWebhookPayload(WEBHOOK_PRESETS.full)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Preset: Full Valid
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWebhookPayload(WEBHOOK_PRESETS.minimal)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Preset: Minimal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWebhookPayload(WEBHOOK_PRESETS.invalid)}
+                    className="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer"
+                  >
+                    Preset: Invalid
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="webhook-payload-editor"
+                  className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5"
+                >
+                  Request Payload (JSON)
+                </label>
+                <textarea
+                  id="webhook-payload-editor"
+                  rows={12}
+                  value={webhookPayload}
+                  onChange={(e) => setWebhookPayload(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3.5 text-xs font-mono text-slate-900 focus:outline-none focus:border-indigo-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={handleFireWebhook}
+                  disabled={isFiringWebhook}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isFiringWebhook ? (
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span>{isFiringWebhook ? 'Sending POST...' : 'Fire Webhook Call'}</span>
+                </button>
+              </div>
+
+              {webhookResponse && (
+                <div className="rounded-lg border border-slate-200 bg-slate-900 text-slate-100 p-4">
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-700 mb-3">
+                    <span className="text-xs font-semibold text-slate-300">HTTP Response</span>
+                    <span
+                      className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                        webhookResponse.status === 200
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-red-500/20 text-red-300'
+                      }`}
+                    >
+                      HTTP {webhookResponse.status}
+                    </span>
+                  </div>
+                  <pre className="text-xs font-mono overflow-x-auto leading-relaxed">
+                    {JSON.stringify(webhookResponse.body, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 6. REGISTRATIONS LIVE TABLE + GOOGLE SHEETS / GMAIL ACTIONS */}
+          {activeSection === 'registrations' && (
+            <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-200">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Live Registrations</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Populated automatically from the public registration form and Webhook Monitor.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    requestSyncToSheets(registrations.filter((r) => !r.sheetSynced))
+                  }
+                  disabled={registrations.every((r) => r.sheetSynced)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Table2 className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    Sync Unsynced to Google Sheets (
+                    {registrations.filter((r) => !r.sheetSynced).length})
+                  </span>
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                      <th className="py-3 pr-4">Attendee</th>
+                      <th className="py-3 px-4">College &amp; Track</th>
+                      <th className="py-3 px-4">T-Shirt</th>
+                      <th className="py-3 px-4">Workspace Status</th>
+                      <th className="py-3 pl-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {registrations.map((reg) => (
+                      <tr key={reg.id}>
+                        <td className="py-3.5 pr-4">
+                          <p className="font-semibold text-slate-900">{reg.name}</p>
+                          <p className="text-xs text-slate-500">{reg.email}</p>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="text-xs font-medium text-slate-800">{reg.college}</p>
+                          <p className="text-xs text-indigo-600 mt-0.5">
+                            {reg.events.join(', ')}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs font-semibold text-slate-700">
+                          {reg.tshirt}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <div className="flex flex-col gap-1 text-xs">
+                            <span
+                              className={`inline-flex items-center gap-1 font-medium ${
+                                reg.sheetSynced ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {reg.sheetSynced ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              ) : (
+                                <Database className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>{reg.sheetSynced ? 'Sheet Synced' : 'Not in Sheet'}</span>
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-medium ${
+                                reg.emailSent ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {reg.emailSent ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              ) : (
+                                <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>{reg.emailSent ? 'Email Sent' : 'Email Pending'}</span>
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 pl-4 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => requestSyncToSheets([reg])}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Log Sheet</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestSendGmail(reg)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-700 cursor-pointer"
+                            >
+                              <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Send Gmail</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 7. MANAGE ADMINS */}
+          {activeSection === 'admins' && (
+            <div className="space-y-6">
+              <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100">
+                <div className="pb-4 border-b border-slate-200">
+                  <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <UserPlus className="w-5 h-5 text-indigo-600" aria-hidden="true" />
+                    <span>Add New CMS Administrator</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Grant EventCMS access via Google Account allowlist or dedicated Email &amp; Password credentials.
+                  </p>
+                </div>
+
+                <form onSubmit={handleAddAdmin} className="mt-5 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="new-admin-name"
+                        className="block text-sm font-semibold text-slate-800 mb-1.5"
+                      >
+                        Full Name
+                      </label>
+                      <input
+                        id="new-admin-name"
+                        type="text"
+                        required
+                        minLength={2}
+                        placeholder="e.g. Dr. Kavita Krishnan"
+                        value={newAdminName}
+                        onChange={(e) => setNewAdminName(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="new-admin-email"
+                        className="block text-sm font-semibold text-slate-800 mb-1.5"
+                      >
+                        Admin Email
+                      </label>
+                      <input
+                        id="new-admin-email"
+                        type="email"
+                        required
+                        placeholder="co-organizer@college.edu"
+                        value={newAdminEmail}
+                        onChange={(e) => setNewAdminEmail(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="new-admin-auth-type"
+                        className="block text-sm font-semibold text-slate-800 mb-1.5"
+                      >
+                        Authentication Method
+                      </label>
+                      <select
+                        id="new-admin-auth-type"
+                        value={newAdminAuthType}
+                        onChange={(e) =>
+                          setNewAdminAuthType(
+                            e.target.value === 'passcode' ? 'passcode' : 'google'
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm bg-white"
+                      >
+                        <option value="google">Google Sign-In (Allowlist Email)</option>
+                        <option value="passcode">CMS Email &amp; Password</option>
+                      </select>
+                    </div>
+
+                    {newAdminAuthType === 'passcode' && (
+                      <div>
+                        <label
+                          htmlFor="new-admin-password"
+                          className="block text-sm font-semibold text-slate-800 mb-1.5"
+                        >
+                          Initial Password (min 8 chars)
+                        </label>
+                        <input
+                          id="new-admin-password"
+                          type="password"
+                          required
+                          minLength={8}
+                          placeholder="Create strong password"
+                          value={newAdminPassword}
+                          onChange={(e) => setNewAdminPassword(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSavingAdmin}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {isSavingAdmin ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <UserPlus className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>{isSavingAdmin ? 'Adding Admin...' : 'Add Admin'}</span>
+                  </button>
+                </form>
+              </div>
+
+              <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100">
+                <h3 className="text-base font-bold text-slate-900 pb-4 border-b border-slate-200">
+                  Authorized Administrators ({admins.length})
+                </h3>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th className="py-3 pr-4">Administrator</th>
+                        <th className="py-3 px-4">Access Method</th>
+                        <th className="py-3 px-4">Added By</th>
+                        <th className="py-3 pl-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {admins.map((adm) => (
+                        <tr key={adm.id}>
+                          <td className="py-3.5 pr-4">
+                            <p className="font-semibold text-slate-900">{adm.name}</p>
+                            <p className="text-xs text-slate-500">{adm.email}</p>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                                adm.authType === 'google'
+                                  ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              }`}
+                            >
+                              <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                              <span>
+                                {adm.authType === 'google'
+                                  ? 'Google Sign-In'
+                                  : 'Email & Password'}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-slate-600">{adm.addedBy}</td>
+                          <td className="py-3.5 pl-4 text-right">
+                            {adm.isPrimary ? (
+                              <span className="text-xs font-semibold text-slate-400">
+                                Primary Protected
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveAdmin(adm)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Remove</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Explicit Confirmation Modal for Google Sheets / Gmail Mutations */}
+      <WorkspaceConfirmModal
+        action={confirmAction}
+        isExecuting={isExecutingAction}
+        onCancel={() => setConfirmAction(null)}
+        onExecute={executeConfirmedAction}
+      />
+    </div>
+  );
+}

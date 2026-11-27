@@ -1,0 +1,8 @@
+{
+  "name": "TechFest 2025 — Annual Technology Summit",
+  "description": "College event registration website for TechFest 2025 with live countdown, speaker lineup, schedule timeline, registration form, Google Sheets and Gmail integration, and EventCMS portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
