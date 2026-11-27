@@ -55,7 +55,6 @@ import {
   createRegistrationSpreadsheet,
   getSpreadsheetMetadata,
   readSheetRows,
-  sendConfirmationEmailViaGmail,
   SpreadsheetMetadata,
 } from '../lib/googleWorkspaceApi';
 import {
@@ -295,7 +294,6 @@ export default function EventCmsPortal({
   onEventsChangeRef.current = onEventsChange;
   const primaryApiAdminsRef = useRef(primaryApiAdmins);
   primaryApiAdminsRef.current = primaryApiAdmins;
-  const autoEmailedIdsRef = useRef<Set<string>>(new Set());
   const autoSyncedIdsRef = useRef<Set<string>>(new Set());
   const isAutoProcessingRef = useRef(false);
 
@@ -456,52 +454,51 @@ export default function EventCmsPortal({
     return () => unsub();
   }, [firebaseAuthUser]);
 
-  // Automatically send confirmation Gmail and append to attached Google Sheet
-  // for newly received registrations whenever Google Workspace is connected.
+  // Automatically append newly received registrations to the attached Google Sheet
+  // whenever Google Workspace is connected (emails are handled by n8n automation).
   useEffect(() => {
-    if (needsAuth || isAutoProcessingRef.current || registrations.length === 0) return;
+    if (
+      needsAuth ||
+      isAutoProcessingRef.current ||
+      registrations.length === 0 ||
+      !sheetMeta ||
+      !selectedTabTitle
+    ) {
+      return;
+    }
 
     let cancelled = false;
-    const runAutoSync = async () => {
+    const runAutoSheetSync = async () => {
       const token = await getAccessToken().catch(() => null);
       if (!token || cancelled) return;
 
-      const pendingEmails = registrations.filter(
-        (r) => !r.emailSent && r.id !== 'reg-1002' && !autoEmailedIdsRef.current.has(r.id)
+      const pendingSheets = registrations.filter(
+        (r) => !r.sheetSynced && r.id !== 'reg-1002' && !autoSyncedIdsRef.current.has(r.id)
       );
-      const pendingSheets =
-        sheetMeta && selectedTabTitle
-          ? registrations.filter(
-              (r) => !r.sheetSynced && r.id !== 'reg-1002' && !autoSyncedIdsRef.current.has(r.id)
-            )
-          : [];
 
-      if (pendingEmails.length === 0 && pendingSheets.length === 0) return;
+      if (pendingSheets.length === 0) return;
 
       isAutoProcessingRef.current = true;
       try {
-        for (const reg of pendingEmails) {
-          if (cancelled) break;
-          autoEmailedIdsRef.current.add(reg.id);
-          const matchedEvt = events.find(
-            (e) =>
-              e.id === reg.eventId ||
-              (reg.eventName && e.name.toLowerCase() === reg.eventName.toLowerCase())
+        for (const reg of pendingSheets) {
+          autoSyncedIdsRef.current.add(reg.id);
+        }
+        try {
+          await appendRegistrationRows(
+            token,
+            sheetMeta.spreadsheetId,
+            selectedTabTitle,
+            pendingSheets
           );
-          const eventDetails = {
-            name: matchedEvt?.name || reg.eventName || 'College Summit Event',
-            dateRange: matchedEvt
-              ? formatEventDateRange(matchedEvt.startDate, matchedEvt.endDate)
-              : 'Upcoming Schedule',
-            venue: matchedEvt?.venue || 'Main Auditorium, Block A',
-          };
-          try {
-            await sendConfirmationEmailViaGmail(token, reg, eventDetails);
-            setRegistrations((prev) =>
-              prev.map((item) => (item.id === reg.id ? { ...item, emailSent: true } : item))
-            );
+          const syncedIds = new Set(pendingSheets.map((r) => r.id));
+          setRegistrations((prev) =>
+            prev.map((item) =>
+              syncedIds.has(item.id) ? { ...item, sheetSynced: true } : item
+            )
+          );
+          for (const reg of pendingSheets) {
             if (firebaseAuthUser) {
-              await updateRegistrationStatusInFirestore(reg.id, { emailSent: true }).catch(
+              await updateRegistrationStatusInFirestore(reg.id, { sheetSynced: true }).catch(
                 () => null
               );
             }
@@ -511,62 +508,24 @@ export default function EventCmsPortal({
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${adminToken}`,
               },
-              body: JSON.stringify({ emailSent: true }),
+              body: JSON.stringify({ sheetSynced: true }),
             }).catch(() => null);
-            onToast('success', `Auto-sent confirmation email to ${reg.email}`);
-          } catch {
-            // Leave emailSent false so admin can retry manually if needed
           }
-        }
-
-        if (pendingSheets.length > 0 && sheetMeta && selectedTabTitle && !cancelled) {
-          for (const reg of pendingSheets) {
-            autoSyncedIdsRef.current.add(reg.id);
-          }
-          try {
-            await appendRegistrationRows(
-              token,
-              sheetMeta.spreadsheetId,
-              selectedTabTitle,
-              pendingSheets
-            );
-            const syncedIds = new Set(pendingSheets.map((r) => r.id));
-            setRegistrations((prev) =>
-              prev.map((item) =>
-                syncedIds.has(item.id) ? { ...item, sheetSynced: true } : item
-              )
-            );
-            for (const reg of pendingSheets) {
-              if (firebaseAuthUser) {
-                await updateRegistrationStatusInFirestore(reg.id, { sheetSynced: true }).catch(
-                  () => null
-                );
-              }
-              await fetch(`/api/registrations/${encodeURIComponent(reg.id)}`, {
-                method: 'PATCH',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${adminToken}`,
-                },
-                body: JSON.stringify({ sheetSynced: true }),
-              }).catch(() => null);
-            }
-            const rows = await readSheetRows(token, sheetMeta.spreadsheetId, selectedTabTitle);
-            onSheetPreviewRowsChange(rows);
-            onToast(
-              'success',
-              `Auto-logged ${pendingSheets.length} registration(s) to "${sheetMeta.title}"`
-            );
-          } catch {
-            // Leave sheetSynced false so admin can retry manually if needed
-          }
+          const rows = await readSheetRows(token, sheetMeta.spreadsheetId, selectedTabTitle);
+          onSheetPreviewRowsChange(rows);
+          onToast(
+            'success',
+            `Auto-logged ${pendingSheets.length} registration(s) to "${sheetMeta.title}"`
+          );
+        } catch {
+          // Leave sheetSynced false so admin can retry manually if needed
         }
       } finally {
         isAutoProcessingRef.current = false;
       }
     };
 
-    runAutoSync();
+    runAutoSheetSync();
     return () => {
       cancelled = true;
     };
@@ -575,7 +534,6 @@ export default function EventCmsPortal({
     needsAuth,
     sheetMeta,
     selectedTabTitle,
-    events,
     firebaseAuthUser,
     adminToken,
     onSheetPreviewRowsChange,
@@ -895,63 +853,6 @@ export default function EventCmsPortal({
         const rows = await readSheetRows(token, sheetMeta.spreadsheetId, selectedTabTitle);
         onSheetPreviewRowsChange(rows);
         onToast('success', `Appended ${targets.length} row(s) to "${sheetMeta.title}"`);
-      },
-    });
-  };
-
-  const requestSendGmail = async (reg: StoredRegistration) => {
-    const token = await ensureWorkspaceToken();
-    if (!token) return;
-
-    const matchedEvt = events.find(
-      (e) =>
-        e.id === reg.eventId ||
-        (reg.eventName && e.name.toLowerCase() === reg.eventName.toLowerCase())
-    );
-    const resolvedEventName = matchedEvt?.name || reg.eventName || 'College Summit Event';
-    const eventDetails = {
-      name: resolvedEventName,
-      dateRange: matchedEvt
-        ? formatEventDateRange(matchedEvt.startDate, matchedEvt.endDate)
-        : 'Upcoming Schedule',
-      venue: matchedEvt?.venue || 'Main Auditorium, Block A',
-    };
-    const emailSubject = `Confirmation: ${eventDetails.name}`;
-
-    setConfirmAction({
-      title: 'Send Confirmation Email via Gmail?',
-      description: `This will send an official confirmation email from your connected Gmail account (${workspaceUser?.email || 'me'}) to ${reg.email}.`,
-      items: [
-        `Enrolled Event: ${eventDetails.name}`,
-        `Recipient: ${reg.name} <${reg.email}>`,
-        `Subject: ${emailSubject}`,
-        `Tracks: ${reg.events.join(', ')}`,
-      ],
-      confirmLabel: 'Send Email',
-      onConfirm: async () => {
-        await sendConfirmationEmailViaGmail(token, reg, eventDetails);
-        const updated: StoredRegistration = { ...reg, emailSent: true };
-        setRegistrations((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item))
-        );
-        if (firebaseAuthUser) {
-          await updateRegistrationStatusInFirestore(reg.id, { emailSent: true }).catch(
-            () => null
-          );
-        }
-        const patchRes = await fetch(`/api/registrations/${encodeURIComponent(reg.id)}`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${adminToken}`,
-          },
-          body: JSON.stringify({ emailSent: true }),
-        });
-        if (patchRes.status === 401) {
-          onSessionExpired();
-          return;
-        }
-        onToast('success', `Confirmation email sent to ${reg.email}`);
       },
     });
   };
@@ -2947,14 +2848,6 @@ export default function EventCmsPortal({
                             >
                               <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>Log Sheet</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => requestSendGmail(reg)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-700 cursor-pointer"
-                            >
-                              <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Send Gmail</span>
                             </button>
                           </div>
                         </td>

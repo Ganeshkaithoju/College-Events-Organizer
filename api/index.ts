@@ -1105,7 +1105,10 @@ export function createApiApp(): express.Express {
             }
           } else {
             const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (n8nToken) {
+            const webhookSecret = (process.env.N8N_WEBHOOK_SECRET || '').trim();
+            if (webhookSecret) {
+              headers['X-N8N-Webhook-Secret'] = webhookSecret;
+            } else if (n8nToken) {
               headers.Authorization = `Bearer ${n8nToken}`;
             }
             const fwdRes = await fetch(externalN8nUrl, {

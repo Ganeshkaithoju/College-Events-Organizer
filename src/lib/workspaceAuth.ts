@@ -8,7 +8,6 @@ import { auth, firebaseProjectId } from './firebase';
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/gmail.send',
 ] as const;
 
 const provider = new GoogleAuthProvider();
