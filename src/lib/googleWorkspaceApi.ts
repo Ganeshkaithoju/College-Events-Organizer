@@ -11,13 +11,14 @@ export interface SpreadsheetMetadata {
 
 const SHEET_HEADER_ROW = [
   'Timestamp',
+  'Event Name',
   'Full Name',
   'Email',
   'Phone',
   'College',
   'Year',
   'Department',
-  'Events',
+  'Tracks',
   'T-Shirt Size',
   'Dietary Preference',
   'Special Requirements',
@@ -60,16 +61,18 @@ export async function getSpreadsheetMetadata(
   return {
     spreadsheetId: data.spreadsheetId,
     title: data.properties?.title || 'Untitled Spreadsheet',
-    sheets: (data.sheets || []).map((s: { properties?: { sheetId?: number; title?: string } }) => ({
-      sheetId: s.properties?.sheetId ?? 0,
-      title: s.properties?.title || 'Sheet1',
-    })),
+    sheets: (data.sheets || []).map(
+      (s: { properties?: { sheetId?: number; title?: string } }) => ({
+        sheetId: s.properties?.sheetId ?? 0,
+        title: s.properties?.title || 'Sheet1',
+      })
+    ),
   };
 }
 
 export async function createRegistrationSpreadsheet(
   accessToken: string,
-  title = 'TechFest 2025 Registrations'
+  title = 'College Event Registrations'
 ): Promise<SpreadsheetMetadata> {
   const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
     method: 'POST',
@@ -94,8 +97,7 @@ export async function createRegistrationSpreadsheet(
   const spreadsheetId = created.spreadsheetId as string;
   const firstSheetTitle = created.sheets?.[0]?.properties?.title || 'Registrations';
 
-  // Populate header row
-  const headerRange = `${firstSheetTitle}!A1:L1`;
+  const headerRange = `${firstSheetTitle}!A1:M1`;
   const updateRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
@@ -115,17 +117,20 @@ export async function createRegistrationSpreadsheet(
   if (!updateRes.ok) {
     const errBody = await updateRes.json().catch(() => ({}));
     throw new Error(
-      errBody?.error?.message || `Spreadsheet created, but failed to write headers (${updateRes.status})`
+      errBody?.error?.message ||
+        `Spreadsheet created, but failed to write headers (${updateRes.status})`
     );
   }
 
   return {
     spreadsheetId,
     title: created.properties?.title || title,
-    sheets: (created.sheets || []).map((s: { properties?: { sheetId?: number; title?: string } }) => ({
-      sheetId: s.properties?.sheetId ?? 0,
-      title: s.properties?.title || firstSheetTitle,
-    })),
+    sheets: (created.sheets || []).map(
+      (s: { properties?: { sheetId?: number; title?: string } }) => ({
+        sheetId: s.properties?.sheetId ?? 0,
+        title: s.properties?.title || firstSheetTitle,
+      })
+    ),
   };
 }
 
@@ -135,7 +140,7 @@ export async function readSheetRows(
   sheetTitle: string
 ): Promise<string[][]> {
   const cleanId = extractSpreadsheetId(spreadsheetId);
-  const range = `${sheetTitle}!A1:L100`;
+  const range = `${sheetTitle}!A1:M100`;
   const res = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       cleanId
@@ -163,9 +168,10 @@ export async function appendRegistrationRows(
   registrations: StoredRegistration[]
 ): Promise<{ updatedRows: number }> {
   const cleanId = extractSpreadsheetId(spreadsheetId);
-  const range = `${sheetTitle}!A:L`;
+  const range = `${sheetTitle}!A:M`;
   const values = registrations.map((r) => [
     r.timestamp,
+    r.eventName || '—',
     r.name,
     r.email,
     r.phone,
@@ -225,25 +231,28 @@ function escapeHtml(value: string): string {
 export async function sendConfirmationEmailViaGmail(
   accessToken: string,
   registration: StoredRegistration,
-  eventDetails?: { name: string; dateRange: string }
+  eventDetails?: { name: string; dateRange: string; venue?: string }
 ): Promise<{ id: string }> {
-  const eventName = eventDetails?.name || 'TechFest 2025 — Annual Technology Summit';
-  const eventDateRange = eventDetails?.dateRange || 'November 15–17, 2025';
+  const eventName =
+    eventDetails?.name || registration.eventName || 'College Summit Event';
+  const eventDateRange = eventDetails?.dateRange || 'Upcoming Schedule';
+  const eventVenue = eventDetails?.venue || 'Main Auditorium, Block A';
   const subject = `Confirmation: ${eventName}`;
   const safeEventName = escapeHtml(eventName);
   const safeDateRange = escapeHtml(eventDateRange);
+  const safeVenue = escapeHtml(eventVenue);
   const safeName = escapeHtml(registration.name);
   const safeCollege = escapeHtml(registration.college);
   const safeYear = escapeHtml(registration.year);
   const safeDepartment = escapeHtml(registration.department);
-  const safeEvents = escapeHtml(registration.events.join(', '));
+  const safeTracks = escapeHtml(registration.events.join(', '));
   const safeTshirt = escapeHtml(registration.tshirt);
 
   const htmlBody = `
     <div style="font-family: Inter, Arial, sans-serif; color: #0f172a; max-width: 600px; margin: 0 auto; padding: 24px;">
       <div style="background: linear-gradient(135deg, #4f46e5, #0ea5e9); padding: 24px; border-radius: 12px; color: #ffffff;">
         <h1 style="margin: 0; font-size: 22px;">${safeEventName}</h1>
-        <p style="margin: 8px 0 0; opacity: 0.9;">${safeDateRange} · Main Auditorium, Block A</p>
+        <p style="margin: 8px 0 0; opacity: 0.9;">${safeDateRange} · ${safeVenue}</p>
       </div>
       <div style="padding: 24px 0;">
         <p style="font-size: 16px;">Hi ${safeName},</p>
@@ -251,12 +260,13 @@ export async function sendConfirmationEmailViaGmail(
           Your registration for <strong>${safeEventName}</strong> is confirmed! Below is a summary of your pass details:
         </p>
         <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+          <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">Enrolled Event</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeEventName}</td></tr>
           <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">College</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeCollege}</td></tr>
-          <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">Year & Dept</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeYear} · ${safeDepartment}</td></tr>
-          <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">Events Selected</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeEvents}</td></tr>
+          <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">Year &amp; Dept</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeYear} · ${safeDepartment}</td></tr>
+          <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">Tracks Selected</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeTracks}</td></tr>
           <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">T-Shirt Size</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeTshirt}</td></tr>
         </table>
-        <p style="font-size: 14px; color: #475569;">We look forward to seeing you at Main Auditorium, Block A.</p>
+        <p style="font-size: 14px; color: #475569;">We look forward to seeing you at ${safeVenue}.</p>
       </div>
     </div>
   `.trim();

@@ -5,6 +5,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 
 interface ServerRegistration {
   id: string;
+  eventId: string;
+  eventName: string;
   name: string;
   email: string;
   phone: string;
@@ -23,9 +25,20 @@ interface ServerRegistration {
   sheetSynced: boolean;
 }
 
+interface ServerSpeaker {
+  id: string;
+  name: string;
+  initials: string;
+  role: string;
+  topic: string;
+  avatarGradient: string;
+}
+
 interface ServerEventRecord {
   id: string;
   name: string;
+  tagline: string;
+  venue: string;
   startDate: string;
   endDate: string;
   regOpenDate: string;
@@ -36,6 +49,7 @@ interface ServerEventRecord {
   webhookUrl: string;
   autoExpire: boolean;
   manuallyExpired: boolean;
+  speakers: ServerSpeaker[];
 }
 
 interface AdminSessionPayload {
@@ -238,9 +252,88 @@ async function verifyFirebaseJwtWithGoogleCerts(
   };
 }
 
+const DEFAULT_SERVER_SPEAKERS: ServerSpeaker[] = [
+  {
+    id: 'spk-1',
+    name: 'Dr. Kavita Krishnan',
+    initials: 'KK',
+    role: 'Director of Applied AI, Bengaluru Research Labs',
+    topic: 'Foundation Models at the Edge',
+    avatarGradient: 'from-indigo-600 to-sky-500',
+  },
+  {
+    id: 'spk-2',
+    name: 'Arjun Subramanian',
+    initials: 'AS',
+    role: 'Principal Robotics Architect, RoboCore Systems',
+    topic: 'Autonomous Quadrupeds in Disaster Relief',
+    avatarGradient: 'from-sky-500 to-indigo-600',
+  },
+  {
+    id: 'spk-3',
+    name: 'Meera Nair',
+    initials: 'MN',
+    role: 'Co-Founder & CTO, FinStack Infrastructure',
+    topic: 'Scaling Zero-Trust Cloud Native Systems',
+    avatarGradient: 'from-indigo-700 to-cyan-500',
+  },
+  {
+    id: 'spk-4',
+    name: 'Prof. Siddharth Rao',
+    initials: 'SR',
+    role: 'Chair of Computer Science, National Institute of Tech',
+    topic: 'Quantum-Safe Cryptography for 2030',
+    avatarGradient: 'from-blue-600 to-indigo-600',
+  },
+];
+
+function deriveInitials(name: string): string {
+  const cleaned = name
+    .replace(/^(dr\.?|prof\.?|mr\.?|ms\.?|mrs\.?)\s+/i, '')
+    .trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'SP';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function sanitizeServerSpeakers(raw: unknown): ServerSpeaker[] {
+  if (!Array.isArray(raw)) return [];
+  const gradients = [
+    'from-indigo-600 to-sky-500',
+    'from-sky-500 to-indigo-600',
+    'from-indigo-700 to-cyan-500',
+    'from-blue-600 to-indigo-600',
+    'from-violet-600 to-indigo-500',
+  ];
+  return raw.slice(0, 20).map((item, idx) => {
+    const spk = (item || {}) as Record<string, unknown>;
+    const name = typeof spk.name === 'string' && spk.name.trim() ? spk.name.trim().slice(0, 120) : 'Guest Speaker';
+    return {
+      id:
+        typeof spk.id === 'string' && spk.id.trim()
+          ? spk.id.trim().slice(0, 128)
+          : `spk-${Date.now().toString(36)}-${idx}`,
+      name,
+      initials:
+        typeof spk.initials === 'string' && spk.initials.trim()
+          ? spk.initials.trim().slice(0, 6)
+          : deriveInitials(name),
+      role: typeof spk.role === 'string' ? spk.role.trim().slice(0, 160) : '',
+      topic: typeof spk.topic === 'string' ? spk.topic.trim().slice(0, 160) : '',
+      avatarGradient:
+        typeof spk.avatarGradient === 'string' && spk.avatarGradient.trim()
+          ? spk.avatarGradient.trim().slice(0, 80)
+          : gradients[idx % gradients.length],
+    };
+  });
+}
+
 const registrations: ServerRegistration[] = [
   {
     id: 'reg-1001',
+    eventId: 'evt-ai-sprint-2026',
+    eventName: 'Winter AI Builders Sprint',
     name: 'Ananya Deshmukh',
     email: 'ananya.deshmukh@nit.edu.in',
     phone: '+91 98201 44512',
@@ -260,6 +353,8 @@ const registrations: ServerRegistration[] = [
   },
   {
     id: 'reg-1002',
+    eventId: 'evt-ai-sprint-2026',
+    eventName: 'Winter AI Builders Sprint',
     name: 'Rohan Kulkarni',
     email: 'rohan.k@iitb-alumni.org',
     phone: '+91 97654 32109',
@@ -281,46 +376,21 @@ const registrations: ServerRegistration[] = [
 
 const events: ServerEventRecord[] = [
   {
-    id: 'evt-techfest-2025',
-    name: 'TechFest 2025 — Annual Technology Summit',
-    startDate: '2025-11-15',
-    endDate: '2025-11-17',
-    regOpenDate: '2025-09-15',
-    regCloseDate: '2025-11-14',
-    maxAttendees: 500,
-    registeredCount: 342,
-    registrationUrl: 'https://college-events-organizer.vercel.app/#registration-section',
-    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/event-register',
-    autoExpire: true,
-    manuallyExpired: false,
-  },
-  {
-    id: 'evt-ai-sprint-2025',
+    id: 'evt-ai-sprint-2026',
     name: 'Winter AI Builders Sprint',
+    tagline: 'Innovate · Connect · Inspire',
+    venue: 'Main Auditorium, Block A',
     startDate: '2026-12-10',
     endDate: '2026-12-12',
     regOpenDate: '2026-11-01',
     regCloseDate: '2026-12-08',
     maxAttendees: 200,
     registeredCount: 148,
-    registrationUrl: 'https://college-events-organizer.vercel.app/#ai-sprint',
-    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/ai-sprint-register',
+    registrationUrl: 'https://college-events-organizer.vercel.app/#registration-section',
+    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/event-register',
     autoExpire: true,
     manuallyExpired: false,
-  },
-  {
-    id: 'evt-robotics-bootcamp',
-    name: 'Autonomous Robotics Bootcamp',
-    startDate: '2025-08-20',
-    endDate: '2025-08-21',
-    regOpenDate: '2025-07-01',
-    regCloseDate: '2025-08-15',
-    maxAttendees: 120,
-    registeredCount: 120,
-    registrationUrl: 'https://college-events-organizer.vercel.app/#robotics-bootcamp',
-    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/robotics-register',
-    autoExpire: true,
-    manuallyExpired: true,
+    speakers: DEFAULT_SERVER_SPEAKERS,
   },
 ];
 
@@ -397,7 +467,7 @@ export function createApiApp(): express.Express {
     const token = signAdminToken({ sub: 'admin-local', role: 'admin', method: 'passcode' });
     res.status(201).json({
       token,
-      admin: { email: 'admin@techfest.local', method: 'passcode' },
+      admin: { email: 'admin@college-events.local', method: 'passcode' },
     });
   });
 
@@ -443,7 +513,7 @@ export function createApiApp(): express.Express {
 
     // 2. Verify against master ADMIN_PASSCODE or claimed first-run passcode
     const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
-    const resolvedEmail = emailInput || getAllowedAdminEmails()[0] || 'admin@techfest.local';
+    const resolvedEmail = emailInput || getAllowedAdminEmails()[0] || 'admin@college-events.local';
 
     if (envPasscode) {
       if (!safeEqualStrings(password, envPasscode)) {
@@ -678,8 +748,31 @@ export function createApiApp(): express.Express {
     const source =
       body._source === 'webhook-monitor' ? 'webhook-monitor' : 'public-form';
 
+    const requestedEventId =
+      typeof body.eventId === 'string' ? body.eventId.trim() : '';
+    const requestedEventName =
+      typeof body.eventName === 'string' ? body.eventName.trim() : '';
+
+    const matchedEvent =
+      (requestedEventId ? events.find((evt) => evt.id === requestedEventId) : undefined) ||
+      (requestedEventName
+        ? events.find(
+            (evt) => evt.name.toLowerCase() === requestedEventName.toLowerCase()
+          )
+        : undefined) ||
+      events.find(
+        (evt) =>
+          !evt.manuallyExpired &&
+          (!evt.autoExpire ||
+            (evt.registeredCount < evt.maxAttendees &&
+              new Date(`${evt.regCloseDate || evt.endDate}T23:59:59`).getTime() >= Date.now()))
+      ) ||
+      events[0];
+
     const newRecord: ServerRegistration = {
       id: `reg-${Date.now().toString(36)}`,
+      eventId: requestedEventId || matchedEvent?.id || 'evt-general',
+      eventName: requestedEventName || matchedEvent?.name || 'College Summit Event',
       name: String(body.name).trim(),
       email: String(body.email).trim(),
       phone: String(body.phone).trim(),
@@ -702,16 +795,12 @@ export function createApiApp(): express.Express {
     };
 
     registrations.unshift(newRecord);
-    const activeTargetEvent =
-      events.find(
-        (evt) =>
-          !evt.manuallyExpired &&
-          (!evt.autoExpire ||
-            (evt.registeredCount < evt.maxAttendees &&
-              new Date(`${evt.endDate}T23:59:59`).getTime() >= Date.now()))
-      ) || events[0];
-    if (activeTargetEvent) {
-      activeTargetEvent.registeredCount += 1;
+    if (
+      matchedEvent &&
+      !matchedEvent.manuallyExpired &&
+      matchedEvent.registeredCount < matchedEvent.maxAttendees
+    ) {
+      matchedEvent.registeredCount += 1;
     }
 
     res.status(200).json({
@@ -722,8 +811,12 @@ export function createApiApp(): express.Express {
         webhook: 'ok',
         validation: 'passed',
         registrationId: newRecord.id,
+        eventId: newRecord.eventId,
+        eventName: newRecord.eventName,
       },
       registrationId: newRecord.id,
+      eventId: newRecord.eventId,
+      eventName: newRecord.eventName,
       timestamp: newRecord.timestamp,
     });
   });
@@ -773,12 +866,23 @@ export function createApiApp(): express.Express {
       return;
     }
     const created: ServerEventRecord = {
-      id: `evt-${Date.now().toString(36)}`,
+      id:
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim().slice(0, 128)
+          : `evt-${Date.now().toString(36)}`,
       name: String(body.name).trim(),
+      tagline:
+        typeof body.tagline === 'string' && body.tagline.trim()
+          ? body.tagline.trim().slice(0, 160)
+          : 'Innovate · Connect · Inspire',
+      venue:
+        typeof body.venue === 'string' && body.venue.trim()
+          ? body.venue.trim().slice(0, 160)
+          : 'Main Auditorium, Block A',
       startDate: String(body.startDate),
       endDate: String(body.endDate),
       regOpenDate: String(body.regOpenDate || body.startDate),
-      regCloseDate: String(body.regCloseDate || body.startDate),
+      regCloseDate: String(body.regCloseDate || body.endDate),
       maxAttendees: Math.max(1, Number(body.maxAttendees) || 250),
       registeredCount: 0,
       registrationUrl: String(
@@ -791,9 +895,60 @@ export function createApiApp(): express.Express {
       ),
       autoExpire: Boolean(body.autoExpire),
       manuallyExpired: false,
+      speakers: sanitizeServerSpeakers(body.speakers),
     };
     events.unshift(created);
     res.status(201).json({ event: created });
+  });
+
+  app.patch('/api/events/:id', requireAdmin, (req, res) => {
+    const { id } = req.params;
+    const event = events.find((e) => e.id === id);
+    if (!event) {
+      res.status(404).json({ error: 'Event not found' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    if (typeof body.name === 'string' && body.name.trim()) {
+      event.name = body.name.trim().slice(0, 160);
+    }
+    if (typeof body.tagline === 'string') {
+      event.tagline = body.tagline.trim().slice(0, 160) || 'Innovate · Connect · Inspire';
+    }
+    if (typeof body.venue === 'string' && body.venue.trim()) {
+      event.venue = body.venue.trim().slice(0, 160);
+    }
+    if (typeof body.startDate === 'string' && body.startDate) {
+      event.startDate = body.startDate.slice(0, 10);
+    }
+    if (typeof body.endDate === 'string' && body.endDate) {
+      event.endDate = body.endDate.slice(0, 10);
+    }
+    if (typeof body.regOpenDate === 'string' && body.regOpenDate) {
+      event.regOpenDate = body.regOpenDate.slice(0, 10);
+    }
+    if (typeof body.regCloseDate === 'string' && body.regCloseDate) {
+      event.regCloseDate = body.regCloseDate.slice(0, 10);
+    }
+    if (typeof body.maxAttendees === 'number' && Number.isFinite(body.maxAttendees)) {
+      event.maxAttendees = Math.max(1, Math.trunc(body.maxAttendees));
+    }
+    if (typeof body.registrationUrl === 'string' && body.registrationUrl.trim()) {
+      event.registrationUrl = body.registrationUrl.trim().slice(0, 500);
+    }
+    if (typeof body.webhookUrl === 'string' && body.webhookUrl.trim()) {
+      event.webhookUrl = body.webhookUrl.trim().slice(0, 500);
+    }
+    if (typeof body.autoExpire === 'boolean') {
+      event.autoExpire = body.autoExpire;
+    }
+    if (typeof body.manuallyExpired === 'boolean') {
+      event.manuallyExpired = body.manuallyExpired;
+    }
+    if (Array.isArray(body.speakers)) {
+      event.speakers = sanitizeServerSpeakers(body.speakers);
+    }
+    res.json({ event });
   });
 
   app.patch('/api/events/:id/expire', requireAdmin, (req, res) => {

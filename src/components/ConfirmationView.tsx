@@ -1,4 +1,4 @@
-import { CalendarPlus, Share2, ArrowUp } from 'lucide-react';
+import { ArrowUp, CalendarPlus, Share2 } from 'lucide-react';
 import { formatEventDateRange } from '../data/eventContent';
 import { EventRecord, RegistrationPayload } from '../types/event';
 
@@ -17,34 +17,35 @@ export default function ConfirmationView({
   activeEvent,
   onReturnToTop,
 }: ConfirmationViewProps) {
-  const eventTitle = activeEvent?.name || 'TechFest 2025 — Annual Technology Summit';
+  const eventTitle =
+    registration.eventName || activeEvent?.name || 'College Summit Event';
   const startToken = activeEvent
     ? toCalendarDateToken(activeEvent.startDate, '090000')
-    : '20251115T090000';
+    : '20261201T090000';
   const endToken = activeEvent
     ? toCalendarDateToken(activeEvent.endDate, '210000')
-    : '20251117T210000';
+    : '20261203T210000';
   const dateLabel = activeEvent
     ? formatEventDateRange(activeEvent.startDate, activeEvent.endDate)
-    : 'Nov 15–17';
+    : 'Upcoming Schedule';
+  const eventVenue = activeEvent?.venue || 'Main Auditorium, Block A';
 
   const calendarParams = new URLSearchParams({
     action: 'TEMPLATE',
     text: eventTitle,
     dates: `${startToken}/${endToken}`,
-    details: `Registered attendee: ${registration.name}. Selected tracks: ${registration.events.join(', ')}. Event portal: https://college-events-organizer.vercel.app/`,
-    location: 'Main Auditorium, Block A',
+    details: `Registered attendee: ${registration.name}. Enrolled event: ${eventTitle}. Selected tracks: ${registration.events.join(', ')}. Event portal: https://college-events-organizer.vercel.app/`,
+    location: eventVenue,
   });
   const googleCalendarUrl = `https://calendar.google.com/calendar/render?${calendarParams.toString()}`;
 
   const whatsappText = encodeURIComponent(
-    `I just registered for ${eventTitle} (${dateLabel}, Main Auditorium, Block A)! Join me for ${registration.events.join(', ')}: https://college-events-organizer.vercel.app/`
+    `I just registered for ${eventTitle} (${dateLabel}, ${eventVenue})! Join me for ${registration.events.join(', ')}: https://college-events-organizer.vercel.app/`
   );
   const whatsappUrl = `https://wa.me/?text=${whatsappText}`;
 
   return (
     <div className="text-center py-4">
-      {/* 1. Large animated checkmark (draw stroke, then fill Emerald-500) */}
       <div className="flex justify-center mb-6 animate-checkmark-container">
         <svg
           className="w-24 h-24"
@@ -73,24 +74,26 @@ export default function ConfirmationView({
         </svg>
       </div>
 
-      {/* 2. Heading */}
       <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-        You&apos;re Registered! 🎉
+        You&apos;re Registered!
       </h2>
 
-      {/* 3. Subtext */}
       <p className="mt-3 text-slate-600 text-base max-w-xl mx-auto leading-relaxed">
         Hi <span className="font-semibold text-slate-900">{registration.name}</span>, your
-        registration for TechFest 2025 is confirmed. A confirmation email has been sent to{' '}
+        registration for <span className="font-semibold text-indigo-700">{eventTitle}</span> is
+        confirmed. Confirmation details have been recorded for{' '}
         <span className="font-semibold text-slate-900">{registration.email}</span>.
       </p>
 
-      {/* 4. Registration summary card with Indigo border-left accent */}
       <div className="mt-8 text-left bg-slate-50 border border-slate-200 border-l-4 border-l-indigo-600 rounded-lg p-5 sm:p-6 max-w-xl mx-auto">
         <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-4">
           Registration Summary
         </h3>
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
+          <div className="sm:col-span-2">
+            <dt className="text-slate-500">Enrolled Event</dt>
+            <dd className="font-bold text-indigo-700 mt-0.5">{eventTitle}</dd>
+          </div>
           <div>
             <dt className="text-slate-500">Full Name</dt>
             <dd className="font-semibold text-slate-900 mt-0.5">{registration.name}</dd>
@@ -110,21 +113,20 @@ export default function ConfirmationView({
             <dd className="font-semibold text-slate-900 mt-0.5">{registration.tshirt}</dd>
           </div>
           <div className="sm:col-span-2">
-            <dt className="text-slate-500">Events Selected</dt>
-            <dd className="font-semibold text-indigo-700 mt-0.5">
+            <dt className="text-slate-500">Tracks Selected</dt>
+            <dd className="font-semibold text-slate-800 mt-0.5">
               {registration.events.join(', ')}
             </dd>
           </div>
         </dl>
       </div>
 
-      {/* 5. CTA row */}
       <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
         <a
           href={googleCalendarUrl}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Add TechFest 2025 to Google Calendar"
+          aria-label={`Add ${eventTitle} to Google Calendar`}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg border border-indigo-600 text-indigo-600 hover:bg-indigo-50 font-semibold text-sm transition-colors"
         >
           <CalendarPlus className="w-4 h-4" aria-hidden="true" />
@@ -134,7 +136,7 @@ export default function ConfirmationView({
           href={whatsappUrl}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Share TechFest 2025 on WhatsApp"
+          aria-label={`Share ${eventTitle} on WhatsApp`}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm transition-colors"
         >
           <Share2 className="w-4 h-4" aria-hidden="true" />
@@ -142,7 +144,6 @@ export default function ConfirmationView({
         </a>
       </div>
 
-      {/* 6. Return to Event Details text link */}
       <div className="mt-6">
         <button
           type="button"

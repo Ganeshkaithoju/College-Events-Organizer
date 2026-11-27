@@ -192,7 +192,7 @@ export default function AdminAuthGate({
             EventCMS Admin Authentication
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Only authorized TechFest 2025 administrators may view registrations or modify portal settings.
+            Only authorized College Events Organizer administrators may view registrations or modify portal settings.
           </p>
         </div>
 

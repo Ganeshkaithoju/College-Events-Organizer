@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "Event": {
+      "title": "Event",
+      "description": "Publicly listed college event schedule, venue, per-event speakers, capacity, and registration window.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "venue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "startDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "endDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "regOpenDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "regCloseDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "maxAttendees": {
+          "type": "number"
+        },
+        "registeredCount": {
+          "type": "number"
+        },
+        "registrationUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "autoExpire": {
+          "type": "boolean"
+        },
+        "manuallyExpired": {
+          "type": "boolean"
+        },
+        "speakers": {
+          "type": "array"
+        },
+        "lastRegistrationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "tagline",
+        "venue",
+        "startDate",
+        "endDate",
+        "regOpenDate",
+        "regCloseDate",
+        "maxAttendees",
+        "registeredCount",
+        "registrationUrl",
+        "autoExpire",
+        "manuallyExpired",
+        "speakers",
+        "lastRegistrationId",
+        "createdAt"
+      ]
+    },
+    "EventConfig": {
+      "title": "EventConfig",
+      "description": "Admin-only webhook configuration for an event.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "webhookUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "eventId",
+        "webhookUrl",
+        "updatedAt"
+      ]
+    },
+    "Registration": {
+      "title": "Registration",
+      "description": "Attendee event registration record containing personal contact details.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 30
+        },
+        "college": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "year": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "events": {
+          "type": "array"
+        },
+        "tshirt": {
+          "type": "string",
+          "enum": ["S", "M", "L", "XL", "XXL"],
+          "maxLength": 4
+        },
+        "dietary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "requirements": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "referral": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "source": {
+          "type": "string",
+          "enum": ["public-form", "webhook-monitor"],
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Confirmed", "Pending"],
+          "maxLength": 20
+        },
+        "emailSent": {
+          "type": "boolean"
+        },
+        "sheetSynced": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "eventId",
+        "eventName",
+        "name",
+        "email",
+        "phone",
+        "college",
+        "year",
+        "department",
+        "events",
+        "tshirt",
+        "dietary",
+        "requirements",
+        "referral",
+        "timestamp",
+        "source",
+        "status",
+        "emailSent",
+        "sheetSynced"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized EventCMS portal administrator record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "authType": {
+          "type": "string",
+          "enum": ["google", "passcode"],
+          "maxLength": 16
+        },
+        "isPrimary": {
+          "type": "boolean"
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "email",
+        "authType",
+        "isPrimary",
+        "addedBy",
+        "createdAt"
+      ]
+    },
+    "AppSeedState": {
+      "title": "AppSeedState",
+      "description": "Tracks one-time initialization state so deleted sample events are never re-created.",
+      "type": "object",
+      "properties": {
+        "seeded": {
+          "type": "boolean"
+        },
+        "seededAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "seeded",
+        "seededAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/Event" },
+      "description": "Publicly readable college events catalog with per-event speakers managed by admins."
+    },
+    "/eventConfigs/{eventId}": {
+      "schema": { "$ref": "#/entities/EventConfig" },
+      "description": "Admin-only webhook configuration linked to each event."
+    },
+    "/registrations/{regId}": {
+      "schema": { "$ref": "#/entities/Registration" },
+      "description": "Student registrations bound to specific events; PII restricted to admins."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized CMS admins; document ID equals normalized lowercase email."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppSeedState" },
+      "description": "Portal metadata tracking one-time seed state."
+    }
+  }
+}

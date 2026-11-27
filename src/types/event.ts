@@ -1,4 +1,6 @@
 export interface RegistrationPayload {
+  eventId: string;
+  eventName: string;
   name: string;
   email: string;
   phone: string;
@@ -21,9 +23,20 @@ export interface StoredRegistration extends RegistrationPayload {
   sheetSynced: boolean;
 }
 
+export interface Speaker {
+  id: string;
+  name: string;
+  initials: string;
+  role: string;
+  topic: string;
+  avatarGradient: string;
+}
+
 export interface EventRecord {
   id: string;
   name: string;
+  tagline: string;
+  venue: string;
   startDate: string;
   endDate: string;
   regOpenDate: string;
@@ -34,6 +47,9 @@ export interface EventRecord {
   webhookUrl: string;
   autoExpire: boolean;
   manuallyExpired: boolean;
+  speakers: Speaker[];
+  lastRegistrationId?: string;
+  createdAt?: string;
 }
 
 export interface ServiceCredentials {
@@ -58,15 +74,6 @@ export interface ServiceCredentials {
     botToken: string;
     channelId: string;
   };
-}
-
-export interface Speaker {
-  id: string;
-  name: string;
-  initials: string;
-  role: string;
-  topic: string;
-  avatarGradient: string;
 }
 
 export interface ScheduleSession {
@@ -103,4 +110,3 @@ export interface AdminUser {
   addedBy: string;
   createdAt: string;
 }
-

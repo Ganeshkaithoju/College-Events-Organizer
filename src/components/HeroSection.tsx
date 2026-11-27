@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Calendar, MapPin, Mic, SlidersHorizontal, Ticket, Users } from 'lucide-react';
 import {
-  EVENT_TARGET_ISO,
   formatEventDateRange,
   formatShortEventDate,
   selectActiveHeroEvent,
@@ -11,6 +10,7 @@ import { EventRecord } from '../types/event';
 interface HeroSectionProps {
   events: EventRecord[];
   onOpenCms: () => void;
+  onRegisterEvent: (event: EventRecord) => void;
 }
 
 interface CountdownState {
@@ -23,42 +23,51 @@ interface CountdownState {
 function calculateCountdown(targetIso: string): CountdownState {
   const targetMs = new Date(targetIso).getTime();
   const diff = Number.isFinite(targetMs) ? Math.max(0, targetMs - Date.now()) : 0;
-  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-  const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
-  const minutes = Math.floor((diff / (1000 * 60)) % 60);
-  const seconds = Math.floor((diff / 1000) % 60);
-  return { days, hours, minutes, seconds };
+  return {
+    days: Math.floor(diff / (1000 * 60 * 60 * 24)),
+    hours: Math.floor((diff / (1000 * 60 * 60)) % 24),
+    minutes: Math.floor((diff / (1000 * 60)) % 60),
+    seconds: Math.floor((diff / 1000) % 60),
+  };
 }
 
 function padTwo(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
+export default function HeroSection({
+  events,
+  onOpenCms,
+  onRegisterEvent,
+}: HeroSectionProps) {
   const activeEvent = selectActiveHeroEvent(events);
-  const displayEvent = activeEvent ?? events[0] ?? null;
 
-  const eventTitle = displayEvent?.name || 'TechFest 2025 — Annual Technology Summit';
-  const eventDateLabel = displayEvent
-    ? formatEventDateRange(displayEvent.startDate, displayEvent.endDate)
-    : 'November 15–17, 2025';
-  const countdownTargetIso = activeEvent
-    ? `${activeEvent.startDate}T09:00:00`
-    : displayEvent
-    ? `${displayEvent.startDate}T09:00:00`
-    : EVENT_TARGET_ISO;
+  const eventTitle = activeEvent
+    ? activeEvent.name
+    : 'No Active Events Currently Open';
+  const eventTagline = activeEvent?.tagline || 'Innovate · Connect · Inspire';
+  const eventVenue = activeEvent?.venue || 'Main Auditorium, Block A';
+  const eventDateLabel = activeEvent
+    ? formatEventDateRange(activeEvent.startDate, activeEvent.endDate)
+    : 'Check back for upcoming dates';
+  const countdownTargetDate = activeEvent
+    ? activeEvent.regCloseDate || activeEvent.endDate || activeEvent.startDate
+    : '';
+  const countdownTargetIso = countdownTargetDate
+    ? `${countdownTargetDate}T23:59:59`
+    : '';
   const countdownHeading = activeEvent
-    ? `Countdown to Event Kickoff (${formatShortEventDate(activeEvent.startDate)})`
-    : 'Event Concluded · No Active Upcoming Event';
+    ? `Registration Closes ${formatShortEventDate(countdownTargetDate)}`
+    : 'Registrations Closed · No Active Upcoming Event';
 
   const [countdown, setCountdown] = useState<CountdownState>(() =>
-    activeEvent
+    activeEvent && countdownTargetIso
       ? calculateCountdown(countdownTargetIso)
       : { days: 0, hours: 0, minutes: 0, seconds: 0 }
   );
 
   useEffect(() => {
-    if (!activeEvent) {
+    if (!activeEvent || !countdownTargetIso) {
       setCountdown({ days: 0, hours: 0, minutes: 0, seconds: 0 });
       return;
     }
@@ -73,13 +82,6 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
     };
   }, [activeEvent, countdownTargetIso]);
 
-  const handleScrollToForm = () => {
-    const el = document.getElementById('registration-section');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
   const countdownUnits = [
     { label: 'Days', value: countdown.days },
     { label: 'Hours', value: countdown.hours },
@@ -87,7 +89,8 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
     { label: 'Seconds', value: countdown.seconds },
   ];
 
-  const expectedCapacity = displayEvent?.maxAttendees || 500;
+  const expectedCapacity = activeEvent?.maxAttendees || 300;
+  const speakerCount = activeEvent?.speakers?.length || 0;
 
   const highlights = [
     {
@@ -96,7 +99,10 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
       Icon: Users,
     },
     {
-      title: '12 Keynote Speakers',
+      title:
+        speakerCount > 0
+          ? `${speakerCount} Keynote Speaker${speakerCount === 1 ? '' : 's'}`
+          : 'Curated Keynote Sessions',
       description: 'Industry CTOs, AI lab directors, and robotics architects.',
       Icon: Mic,
     },
@@ -121,7 +127,6 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
         </button>
 
         <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-16 pb-20 sm:pt-20 sm:pb-24 text-center">
-          {/* 1. College logo placeholder (SVG shield icon, white, 48px) */}
           <div className="flex justify-center mb-5">
             <svg
               className="w-12 h-12 text-white"
@@ -147,17 +152,14 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
             </svg>
           </div>
 
-          {/* 2. Event Name */}
           <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight text-balance">
             {eventTitle}
           </h1>
 
-          {/* 3. Tagline */}
           <p className="mt-3 text-lg sm:text-xl font-medium text-sky-100">
-            Innovate · Connect · Inspire
+            {eventTagline}
           </p>
 
-          {/* 4 & 5. Date badge & Venue badge (white pills) */}
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <span className="inline-flex items-center gap-2 bg-white text-indigo-700 px-4 py-1.5 rounded-full text-sm font-semibold shadow-sm">
               <Calendar className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
@@ -165,11 +167,10 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
             </span>
             <span className="inline-flex items-center gap-2 bg-white text-indigo-700 px-4 py-1.5 rounded-full text-sm font-semibold shadow-sm">
               <MapPin className="w-4 h-4 text-sky-500 shrink-0" aria-hidden="true" />
-              <span>Main Auditorium, Block A</span>
+              <span>{eventVenue}</span>
             </span>
           </div>
 
-          {/* 6. Live Countdown Timer */}
           <div className="mt-8">
             <p className="text-xs font-semibold uppercase tracking-wider text-sky-100 mb-3">
               {countdownHeading}
@@ -178,7 +179,7 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
               className="grid grid-cols-4 gap-2 sm:gap-4 max-w-md mx-auto"
               role="timer"
               aria-live="off"
-              aria-label={`Countdown to ${eventDateLabel}`}
+              aria-label={`Countdown for ${eventTitle}`}
             >
               {countdownUnits.map((unit) => (
                 <div
@@ -196,21 +197,29 @@ export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
             </div>
           </div>
 
-          {/* 7. CTA Button */}
           <div className="mt-9">
-            <button
-              type="button"
-              onClick={handleScrollToForm}
-              aria-label={`Register Now for ${eventTitle}`}
-              className="inline-flex items-center justify-center bg-white text-indigo-600 hover:bg-indigo-50 font-semibold text-base px-8 py-3.5 rounded-lg shadow-lg transition-transform duration-150 active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            >
-              Register Now
-            </button>
+            {activeEvent ? (
+              <button
+                type="button"
+                onClick={() => onRegisterEvent(activeEvent)}
+                aria-label={`Register Now for ${eventTitle}`}
+                className="inline-flex items-center justify-center bg-white text-indigo-600 hover:bg-indigo-50 font-semibold text-base px-8 py-3.5 rounded-lg shadow-lg transition-transform duration-150 active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
+                Register Now
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenCms}
+                className="inline-flex items-center justify-center bg-white/90 text-indigo-700 hover:bg-white font-semibold text-base px-8 py-3.5 rounded-lg shadow-lg transition-transform duration-150 cursor-pointer"
+              >
+                Manage Events in CMS
+              </button>
+            )}
           </div>
         </div>
       </section>
 
-      {/* 8. Below hero: 3-column info card row */}
       <section className="max-w-5xl mx-auto px-4 sm:px-6 -mt-10 relative z-10">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {highlights.map(({ title, description, Icon }) => (

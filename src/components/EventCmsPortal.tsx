@@ -1,4 +1,4 @@
-import { useEffect, useState, FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, FormEvent } from 'react';
 import { User } from 'firebase/auth';
 import {
   Activity,
@@ -14,8 +14,12 @@ import {
   Loader2,
   Lock,
   Mail,
+  Mic,
+  Pencil,
   PlusCircle,
+  Save,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Table2,
   Trash2,
@@ -34,6 +38,19 @@ import {
   selectActiveHeroEvent,
 } from '../data/eventContent';
 import {
+  createEventInFirestore,
+  deleteAdminFromFirestore,
+  deleteEventInFirestore,
+  expireEventInFirestore,
+  fetchPublicEventsFromFirestore,
+  saveAdminToFirestore,
+  subscribeAdminFirestoreData,
+  submitRegistrationToFirestore,
+  testFirestoreConnection,
+  updateEventInFirestore,
+  updateRegistrationStatusInFirestore,
+} from '../lib/firestoreDb';
+import {
   appendRegistrationRows,
   createRegistrationSpreadsheet,
   getSpreadsheetMetadata,
@@ -41,14 +58,23 @@ import {
   sendConfirmationEmailViaGmail,
   SpreadsheetMetadata,
 } from '../lib/googleWorkspaceApi';
-import { getAccessToken, googleSignIn, initAuth, logout } from '../lib/workspaceAuth';
+import {
+  getAccessToken,
+  googleSignIn,
+  initAuth,
+  logout,
+  subscribeFirebaseAuthUser,
+} from '../lib/workspaceAuth';
 import {
   AdminUser,
   EventRecord,
+  RegistrationPayload,
   ServiceCredentials,
+  Speaker,
   StoredRegistration,
   WorkflowNodeSpec,
 } from '../types/event';
+import CmsSpeakerEditor from './CmsSpeakerEditor';
 import GoogleSignInButton from './GoogleSignInButton';
 import WorkspaceConfirmModal, { WorkspaceConfirmAction } from './WorkspaceConfirmModal';
 
@@ -73,6 +99,7 @@ interface EventCmsPortalProps {
 type CmsSection =
   | 'dashboard'
   | 'events'
+  | 'speakers'
   | 'create'
   | 'credentials'
   | 'webhook'
@@ -84,6 +111,8 @@ type CredentialTab = 'workspace' | 'n8n' | 'smtp' | 'sheets' | 'slack';
 const WEBHOOK_PRESETS: Record<'full' | 'minimal' | 'invalid', string> = {
   full: JSON.stringify(
     {
+      eventId: 'evt-ai-sprint-2026',
+      eventName: 'Winter AI Builders Sprint',
       name: 'Priya Sharma',
       email: 'priya.sharma@techcollege.edu',
       phone: '+91 98111 22334',
@@ -102,6 +131,8 @@ const WEBHOOK_PRESETS: Record<'full' | 'minimal' | 'invalid', string> = {
   ),
   minimal: JSON.stringify(
     {
+      eventId: 'evt-ai-sprint-2026',
+      eventName: 'Winter AI Builders Sprint',
       name: 'Vikram Menon',
       email: 'vikram.menon@campus.ac.in',
       phone: '9845012345',
@@ -159,7 +190,8 @@ export default function EventCmsPortal({
   const [activeSection, setActiveSection] = useState<CmsSection>('dashboard');
   const [selectedNode, setSelectedNode] = useState<WorkflowNodeSpec>(N8N_WORKFLOW_NODES[0]);
 
-  // Google Workspace Auth State
+  // Firebase Auth User (Cloud Firestore persistence) vs Google Workspace OAuth Access Token (Sheets/Gmail)
+  const [firebaseAuthUser, setFirebaseAuthUser] = useState<User | null>(null);
   const [workspaceUser, setWorkspaceUser] = useState<User | null>(null);
   const [needsAuth, setNeedsAuth] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -177,6 +209,8 @@ export default function EventCmsPortal({
 
   // Create Event Form State
   const [evtName, setEvtName] = useState('');
+  const [evtTagline, setEvtTagline] = useState('Innovate · Connect · Inspire');
+  const [evtVenue, setEvtVenue] = useState('Main Auditorium, Block A');
   const [evtStart, setEvtStart] = useState('2026-12-01');
   const [evtEnd, setEvtEnd] = useState('2026-12-03');
   const [evtRegOpen, setEvtRegOpen] = useState('2026-11-01');
@@ -189,7 +223,24 @@ export default function EventCmsPortal({
     'https://college-events-organizer.vercel.app/api/webhook/event-register'
   );
   const [evtAutoExpire, setEvtAutoExpire] = useState(true);
+  const [evtSpeakers, setEvtSpeakers] = useState<Speaker[]>([]);
   const [isCreatingEvent, setIsCreatingEvent] = useState(false);
+
+  // Edit Event & Speakers Form State
+  const [editingEventId, setEditingEventId] = useState<string>('');
+  const [editName, setEditName] = useState('');
+  const [editTagline, setEditTagline] = useState('');
+  const [editVenue, setEditVenue] = useState('');
+  const [editStart, setEditStart] = useState('');
+  const [editEnd, setEditEnd] = useState('');
+  const [editRegOpen, setEditRegOpen] = useState('');
+  const [editRegClose, setEditRegClose] = useState('');
+  const [editMaxAttendees, setEditMaxAttendees] = useState('250');
+  const [editUrl, setEditUrl] = useState('');
+  const [editWebhook, setEditWebhook] = useState('');
+  const [editAutoExpire, setEditAutoExpire] = useState(true);
+  const [editSpeakers, setEditSpeakers] = useState<Speaker[]>([]);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Credentials State
   const [credTab, setCredTab] = useState<CredentialTab>('workspace');
@@ -232,21 +283,44 @@ export default function EventCmsPortal({
 
   // Admin Users Management State
   const [admins, setAdmins] = useState<AdminUser[]>([]);
+  const [primaryApiAdmins, setPrimaryApiAdmins] = useState<AdminUser[]>([]);
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminAuthType, setNewAdminAuthType] = useState<'google' | 'passcode'>('google');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [isSavingAdmin, setIsSavingAdmin] = useState(false);
 
-  // Fetch protected CMS events, registrations & admin users using verified adminToken
-  const loadAdminData = async () => {
+  const onEventsChangeRef = useRef(onEventsChange);
+  onEventsChangeRef.current = onEventsChange;
+
+  const populateEditForm = useCallback((evt: EventRecord) => {
+    setEditingEventId(evt.id);
+    setEditName(evt.name);
+    setEditTagline(evt.tagline || 'Innovate · Connect · Inspire');
+    setEditVenue(evt.venue || 'Main Auditorium, Block A');
+    setEditStart(evt.startDate);
+    setEditEnd(evt.endDate);
+    setEditRegOpen(evt.regOpenDate);
+    setEditRegClose(evt.regCloseDate);
+    setEditMaxAttendees(String(evt.maxAttendees));
+    setEditUrl(evt.registrationUrl);
+    setEditWebhook(
+      evt.webhookUrl || 'https://college-events-organizer.vercel.app/api/webhook/event-register'
+    );
+    setEditAutoExpire(Boolean(evt.autoExpire));
+    setEditSpeakers(Array.isArray(evt.speakers) ? evt.speakers : []);
+  }, []);
+
+  // Fetch fallback/API records & primary admin list
+  const loadAdminData = useCallback(async () => {
     setIsLoadingData(true);
     try {
       const headers = { Authorization: `Bearer ${adminToken}` };
-      const [evtRes, regRes, admRes] = await Promise.all([
+      const [evtRes, regRes, admRes, fsPublic] = await Promise.all([
         fetch('/api/events', { headers }),
         fetch('/api/registrations', { headers }),
         fetch('/api/admin/users', { headers }),
+        fetchPublicEventsFromFirestore().catch(() => null),
       ]);
 
       if (evtRes.status === 401 || regRes.status === 401 || admRes.status === 401) {
@@ -254,34 +328,50 @@ export default function EventCmsPortal({
         return;
       }
 
-      if (evtRes.ok) {
-        const evtJson = await evtRes.json();
-        if (evtJson?.events) {
-          setEvents(evtJson.events);
-          onEventsChange?.(evtJson.events);
+      if (!firebaseAuthUser) {
+        if (fsPublic && fsPublic.seeded) {
+          setEvents(fsPublic.events);
+          onEventsChangeRef.current?.(fsPublic.events);
+        } else if (evtRes.ok) {
+          const evtJson = await evtRes.json();
+          if (evtJson?.events) {
+            setEvents(evtJson.events);
+            onEventsChangeRef.current?.(evtJson.events);
+          }
+        }
+        if (regRes.ok) {
+          const regJson = await regRes.json();
+          if (regJson?.registrations) setRegistrations(regJson.registrations);
         }
       }
-      if (regRes.ok) {
-        const regJson = await regRes.json();
-        if (regJson?.registrations) setRegistrations(regJson.registrations);
-      }
+
       if (admRes.ok) {
-        const admJson = await admRes.json();
-        if (admJson?.admins) setAdmins(admJson.admins);
+        const admJson = (await admRes.json()) as { admins?: AdminUser[] };
+        if (admJson?.admins) {
+          const primaries = admJson.admins.filter((a) => a.isPrimary);
+          setPrimaryApiAdmins(primaries);
+          if (!firebaseAuthUser) {
+            setAdmins(admJson.admins);
+          }
+        }
       }
     } catch {
       onToast('error', 'Failed to load CMS data');
     } finally {
       setIsLoadingData(false);
     }
-  };
+  }, [adminToken, firebaseAuthUser, onSessionExpired, onToast]);
 
   useEffect(() => {
     loadAdminData();
-  }, [adminToken]);
+  }, [loadAdminData]);
 
+  // Listen for Firebase Auth user and Workspace OAuth token
   useEffect(() => {
-    const unsubscribe = initAuth(
+    const unsubFirebase = subscribeFirebaseAuthUser((user) => {
+      setFirebaseAuthUser(user);
+    });
+    const unsubWorkspace = initAuth(
       (user, token) => {
         setWorkspaceUser(user);
         setNeedsAuth(!token);
@@ -291,8 +381,58 @@ export default function EventCmsPortal({
         setNeedsAuth(true);
       }
     );
-    return () => unsubscribe();
+    return () => {
+      unsubFirebase();
+      unsubWorkspace();
+    };
   }, []);
+
+  // Real-time Firestore subscriptions whenever an authorized Google admin is signed in
+  useEffect(() => {
+    if (!firebaseAuthUser) return;
+    setIsLoadingData(true);
+    const unsub = subscribeAdminFirestoreData({
+      onEvents: (fsEvents) => {
+        setEvents(fsEvents);
+        onEventsChangeRef.current?.(fsEvents);
+        setIsLoadingData(false);
+      },
+      onRegistrations: (fsRegs) => {
+        setRegistrations(fsRegs);
+      },
+      onAdmins: (fsAdmins) => {
+        setAdmins((prev) => {
+          const basePrimaries =
+            primaryApiAdmins.length > 0
+              ? primaryApiAdmins
+              : prev.filter((a) => a.isPrimary);
+          const merged = [...basePrimaries];
+          for (const fa of fsAdmins) {
+            if (!merged.some((m) => m.email.toLowerCase() === fa.email.toLowerCase())) {
+              merged.push(fa);
+            }
+          }
+          return merged;
+        });
+      },
+      onError: () => {
+        setIsLoadingData(false);
+      },
+    });
+    return () => unsub();
+  }, [firebaseAuthUser, primaryApiAdmins]);
+
+  // Keep event editor synchronized when switching to Speakers & Edit tab
+  useEffect(() => {
+    if (activeSection !== 'speakers') return;
+    const target =
+      events.find((e) => e.id === editingEventId) ||
+      selectActiveHeroEvent(events) ||
+      events[0];
+    if (target && target.id !== editingEventId) {
+      populateEditForm(target);
+    }
+  }, [activeSection, events, editingEventId, populateEditForm]);
 
   const handleGoogleLogin = async () => {
     setIsLoggingIn(true);
@@ -379,11 +519,13 @@ export default function EventCmsPortal({
     if (!token) return;
 
     const activeEvt = selectActiveHeroEvent(events);
-    const sheetTitle = activeEvt ? `${activeEvt.name} Registrations` : 'TechFest 2025 Registrations';
+    const sheetTitle = activeEvt
+      ? `${activeEvt.name} Registrations`
+      : 'College Event Registrations';
 
     setConfirmAction({
       title: 'Create New Google Spreadsheet?',
-      description: `This will create a new Google Sheet titled "${sheetTitle}" in your Google Drive with registration header columns.`,
+      description: `This will create a new Google Sheet titled "${sheetTitle}" in your Google Drive with registration header columns (including Event Name).`,
       confirmLabel: 'Create Spreadsheet',
       onConfirm: async () => {
         const meta = await createRegistrationSpreadsheet(token, sheetTitle);
@@ -401,6 +543,17 @@ export default function EventCmsPortal({
   const runConnectionDiagnostics = async () => {
     setIsRunningDiagnostics(true);
     const checks: Array<{ label: string; ok: boolean; detail: string }> = [];
+
+    const dbOk = await testFirestoreConnection();
+    checks.push({
+      label: 'Cloud Firestore Real-Time Database',
+      ok: dbOk,
+      detail: dbOk
+        ? firebaseAuthUser
+          ? `Connected & authenticated as ${firebaseAuthUser.email} (real-time writes active)`
+          : 'Database reachable — sign in with Google above to unlock persistent CMS writes'
+        : 'Unable to verify Firestore connection',
+    });
 
     try {
       const pubRes = await fetch('/api/public/events');
@@ -423,7 +576,6 @@ export default function EventCmsPortal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      // An empty payload should trigger HTTP 400 validation error path
       const webhookJson = await webhookRes.json().catch(() => null);
       const ok = webhookRes.status === 400 && webhookJson?.status === 'error';
       checks.push({
@@ -550,8 +702,10 @@ export default function EventCmsPortal({
 
     setConfirmAction({
       title: 'Append Registrations to Google Sheets?',
-      description: `You are about to append ${targets.length} registration row(s) to "${sheetMeta.title}" (tab: "${selectedTabTitle}").`,
-      items: targets.map((r) => `${r.name} (${r.email}) — ${r.events.join(', ')}`),
+      description: `You are about to append ${targets.length} registration row(s) to "${sheetMeta.title}" (tab: "${selectedTabTitle}"). Each row includes the Event Name.`,
+      items: targets.map(
+        (r) => `[${r.eventName || 'Event'}] ${r.name} (${r.email}) — ${r.events.join(', ')}`
+      ),
       confirmLabel: `Append ${targets.length} Row${targets.length > 1 ? 's' : ''}`,
       onConfirm: async () => {
         await appendRegistrationRows(token, sheetMeta.spreadsheetId, selectedTabTitle, targets);
@@ -560,6 +714,11 @@ export default function EventCmsPortal({
           setRegistrations((prev) =>
             prev.map((item) => (item.id === updated.id ? updated : item))
           );
+          if (firebaseAuthUser) {
+            await updateRegistrationStatusInFirestore(reg.id, { sheetSynced: true }).catch(
+              () => null
+            );
+          }
           const patchRes = await fetch(`/api/registrations/${encodeURIComponent(reg.id)}`, {
             method: 'PATCH',
             headers: {
@@ -584,19 +743,26 @@ export default function EventCmsPortal({
     const token = await ensureWorkspaceToken();
     if (!token) return;
 
-    const activeEvt = selectActiveHeroEvent(events);
-    const eventDetails = activeEvt
-      ? {
-          name: activeEvt.name,
-          dateRange: formatEventDateRange(activeEvt.startDate, activeEvt.endDate),
-        }
-      : undefined;
-    const emailSubject = `Confirmation: ${eventDetails?.name || 'TechFest 2025 — Annual Technology Summit'}`;
+    const matchedEvt = events.find(
+      (e) =>
+        e.id === reg.eventId ||
+        (reg.eventName && e.name.toLowerCase() === reg.eventName.toLowerCase())
+    );
+    const resolvedEventName = matchedEvt?.name || reg.eventName || 'College Summit Event';
+    const eventDetails = {
+      name: resolvedEventName,
+      dateRange: matchedEvt
+        ? formatEventDateRange(matchedEvt.startDate, matchedEvt.endDate)
+        : 'Upcoming Schedule',
+      venue: matchedEvt?.venue || 'Main Auditorium, Block A',
+    };
+    const emailSubject = `Confirmation: ${eventDetails.name}`;
 
     setConfirmAction({
       title: 'Send Confirmation Email via Gmail?',
       description: `This will send an official confirmation email from your connected Gmail account (${workspaceUser?.email || 'me'}) to ${reg.email}.`,
       items: [
+        `Enrolled Event: ${eventDetails.name}`,
         `Recipient: ${reg.name} <${reg.email}>`,
         `Subject: ${emailSubject}`,
         `Tracks: ${reg.events.join(', ')}`,
@@ -608,6 +774,11 @@ export default function EventCmsPortal({
         setRegistrations((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item))
         );
+        if (firebaseAuthUser) {
+          await updateRegistrationStatusInFirestore(reg.id, { emailSent: true }).catch(
+            () => null
+          );
+        }
         const patchRes = await fetch(`/api/registrations/${encodeURIComponent(reg.id)}`, {
           method: 'PATCH',
           headers: {
@@ -639,63 +810,129 @@ export default function EventCmsPortal({
     }
   };
 
+  const requireFirebaseWriteAccess = (): boolean => {
+    if (firebaseAuthUser) return true;
+    onToast(
+      'error',
+      'Connect your authorized Google account above to permanently save or delete events in Cloud Firestore.'
+    );
+    return false;
+  };
+
   const handleCreateEventSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!evtName.trim()) return;
+    if (!requireFirebaseWriteAccess()) return;
+
     setIsCreatingEvent(true);
     try {
-      const res = await fetch('/api/events', {
+      const created = await createEventInFirestore({
+        name: evtName.trim(),
+        tagline: evtTagline.trim() || 'Innovate · Connect · Inspire',
+        venue: evtVenue.trim() || 'Main Auditorium, Block A',
+        startDate: evtStart,
+        endDate: evtEnd,
+        regOpenDate: evtRegOpen,
+        regCloseDate: evtRegClose,
+        maxAttendees: Number(evtMaxAttendees) || 250,
+        registrationUrl: evtUrl.trim(),
+        webhookUrl: evtWebhook.trim(),
+        autoExpire: evtAutoExpire,
+        speakers: evtSpeakers,
+      });
+
+      await fetch('/api/events', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify({
-          name: evtName.trim(),
-          startDate: evtStart,
-          endDate: evtEnd,
-          regOpenDate: evtRegOpen,
-          regCloseDate: evtRegClose,
-          maxAttendees: Number(evtMaxAttendees) || 250,
-          registrationUrl: evtUrl.trim(),
-          webhookUrl: evtWebhook.trim(),
-          autoExpire: evtAutoExpire,
-        }),
-      });
-      if (res.status === 401) {
-        onSessionExpired();
-        return;
-      }
-      if (!res.ok) throw new Error('Failed to create event');
-      const data = await res.json();
+        body: JSON.stringify(created),
+      }).catch(() => null);
+
       setEvents((prev) => {
-        const next = [data.event, ...prev];
+        const next = prev.some((item) => item.id === created.id)
+          ? prev
+          : [created, ...prev];
         onEventsChange?.(next);
         return next;
       });
       setEvtName('');
+      setEvtTagline('Innovate · Connect · Inspire');
+      setEvtVenue('Main Auditorium, Block A');
+      setEvtSpeakers([]);
+      setEditingEventId(created.id);
       setActiveSection('events');
-      onToast('success', `Created event "${data.event.name}"`);
-    } catch {
-      onToast('error', 'Failed to create event');
+      onToast('success', `Created & saved "${created.name}" to database`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to create event';
+      onToast('error', msg);
     } finally {
       setIsCreatingEvent(false);
     }
   };
 
-  const handleManualExpire = async (eventId: string) => {
+  const handleSaveEditedEvent = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingEventId || !editName.trim()) return;
+    if (!requireFirebaseWriteAccess()) return;
+
+    setIsSavingEdit(true);
     try {
-      const res = await fetch(`/api/events/${encodeURIComponent(eventId)}/expire`, {
+      const updates = {
+        name: editName.trim(),
+        tagline: editTagline.trim() || 'Innovate · Connect · Inspire',
+        venue: editVenue.trim() || 'Main Auditorium, Block A',
+        startDate: editStart,
+        endDate: editEnd,
+        regOpenDate: editRegOpen,
+        regCloseDate: editRegClose,
+        maxAttendees: Math.max(1, Number(editMaxAttendees) || 250),
+        registrationUrl: editUrl.trim(),
+        autoExpire: editAutoExpire,
+        speakers: editSpeakers,
+      };
+
+      await updateEventInFirestore(editingEventId, updates, editWebhook.trim());
+
+      await fetch(`/api/events/${encodeURIComponent(editingEventId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ ...updates, webhookUrl: editWebhook.trim() }),
+      }).catch(() => null);
+
+      setEvents((prev) => {
+        const next = prev.map((evt) =>
+          evt.id === editingEventId
+            ? { ...evt, ...updates, webhookUrl: editWebhook.trim() }
+            : evt
+        );
+        onEventsChange?.(next);
+        return next;
+      });
+      onToast('success', `Saved "${updates.name}" and ${updates.speakers.length} speaker(s) in real time`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update event & speakers';
+      onToast('error', msg);
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleManualExpire = async (eventId: string) => {
+    if (!requireFirebaseWriteAccess()) return;
+    try {
+      await expireEventInFirestore(eventId);
+      await fetch(`/api/events/${encodeURIComponent(eventId)}/expire`, {
         method: 'PATCH',
         headers: {
           Authorization: `Bearer ${adminToken}`,
         },
-      });
-      if (res.status === 401) {
-        onSessionExpired();
-        return;
-      }
-      if (!res.ok) throw new Error('Expire failed');
+      }).catch(() => null);
+
       setEvents((prev) => {
         const next = prev.map((evt) =>
           evt.id === eventId ? { ...evt, manuallyExpired: true } : evt
@@ -703,35 +940,39 @@ export default function EventCmsPortal({
         onEventsChange?.(next);
         return next;
       });
-      onToast('success', 'Event marked as Expired');
+      onToast('success', 'Event marked as Expired in database');
     } catch {
       onToast('error', 'Failed to expire event');
     }
   };
 
   const handleDeleteEvent = async (eventId: string) => {
+    if (!requireFirebaseWriteAccess()) {
+      setConfirmDeleteEventId(null);
+      return;
+    }
     setIsDeletingEvent(true);
     try {
-      const res = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
+      await deleteEventInFirestore(eventId);
+      await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
         method: 'DELETE',
         headers: {
           Authorization: `Bearer ${adminToken}`,
         },
-      });
-      if (res.status === 401) {
-        onSessionExpired();
-        return;
-      }
-      if (!res.ok) throw new Error('Delete failed');
+      }).catch(() => null);
+
       setEvents((prev) => {
         const next = prev.filter((evt) => evt.id !== eventId);
         onEventsChange?.(next);
         return next;
       });
+      if (editingEventId === eventId) {
+        setEditingEventId('');
+      }
       setConfirmDeleteEventId(null);
-      onToast('success', 'Event deleted');
+      onToast('success', 'Event permanently deleted from database');
     } catch {
-      onToast('error', 'Failed to delete event');
+      onToast('error', 'Failed to delete event from database');
     } finally {
       setIsDeletingEvent(false);
     }
@@ -769,6 +1010,46 @@ export default function EventCmsPortal({
       setWebhookResponse({ status: res.status, body: json });
 
       if (res.status === 200) {
+        if (firebaseAuthUser && typeof parsed.name === 'string') {
+          const targetEvt =
+            events.find(
+              (e) =>
+                e.id === parsed.eventId ||
+                (typeof parsed.eventName === 'string' &&
+                  e.name.toLowerCase() === parsed.eventName.toLowerCase())
+            ) || events[0];
+          if (targetEvt) {
+            const payloadForDb: RegistrationPayload = {
+              eventId: targetEvt.id,
+              eventName:
+                typeof parsed.eventName === 'string' && parsed.eventName.trim()
+                  ? parsed.eventName.trim()
+                  : targetEvt.name,
+              name: String(parsed.name || ''),
+              email: String(parsed.email || ''),
+              phone: String(parsed.phone || ''),
+              college: String(parsed.college || ''),
+              year: String(parsed.year || ''),
+              department: String(parsed.department || ''),
+              events: Array.isArray(parsed.events)
+                ? parsed.events.map((item) => String(item))
+                : ['General Track'],
+              tshirt: String(parsed.tshirt || 'M'),
+              dietary: String(parsed.dietary || 'None'),
+              requirements: String(parsed.requirements || ''),
+              referral: String(parsed.referral || ''),
+              timestamp:
+                typeof parsed.timestamp === 'string' && parsed.timestamp
+                  ? parsed.timestamp
+                  : new Date().toISOString(),
+            };
+            await submitRegistrationToFirestore(
+              payloadForDb,
+              'webhook-monitor',
+              json?.registrationId
+            ).catch(() => null);
+          }
+        }
         await loadAdminData();
         onToast('success', 'Webhook returned HTTP 200 and logged registration');
       } else {
@@ -809,7 +1090,12 @@ export default function EventCmsPortal({
       if (!res.ok) {
         throw new Error(json.error || 'Failed to add admin');
       }
-      setAdmins((prev) => [...prev, json.admin]);
+      if (firebaseAuthUser && json.admin) {
+        await saveAdminToFirestore(json.admin).catch(() => null);
+      }
+      setAdmins((prev) =>
+        prev.some((a) => a.email === json.admin.email) ? prev : [...prev, json.admin]
+      );
       setNewAdminName('');
       setNewAdminEmail('');
       setNewAdminPassword('');
@@ -835,8 +1121,11 @@ export default function EventCmsPortal({
         return;
       }
       const json = await res.json();
-      if (!res.ok) {
+      if (!res.ok && res.status !== 404) {
         throw new Error(json.error || 'Failed to remove admin');
+      }
+      if (firebaseAuthUser) {
+        await deleteAdminFromFirestore(adminRecord.email || adminRecord.id).catch(() => null);
       }
       setAdmins((prev) => prev.filter((a) => a.id !== adminRecord.id));
       onToast('success', `Removed admin access for ${adminRecord.email}`);
@@ -852,6 +1141,7 @@ export default function EventCmsPortal({
   const navItems: Array<{ id: CmsSection; label: string; Icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
     { id: 'events', label: 'All Events', Icon: Calendar },
+    { id: 'speakers', label: 'Speakers & Edit', Icon: Mic },
     { id: 'create', label: 'Create Event', Icon: PlusCircle },
     { id: 'credentials', label: 'Credentials', Icon: KeyRound },
     { id: 'webhook', label: 'Webhook Monitor', Icon: Webhook },
@@ -987,10 +1277,31 @@ export default function EventCmsPortal({
 
         {/* Main Content Panel */}
         <main className="lg:col-span-9 space-y-6">
+          {!firebaseAuthUser && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <p className="text-sm font-bold text-amber-900">
+                    Cloud Database Write Access Paused (Passcode Session)
+                  </p>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    Sign in with your authorized Google account above to create, edit speakers, or permanently delete events in real-time Firestore.
+                  </p>
+                </div>
+              </div>
+              <GoogleSignInButton
+                onClick={handleGoogleLogin}
+                disabled={isLoggingIn}
+                label={isLoggingIn ? 'Connecting...' : 'Connect Google Account'}
+              />
+            </div>
+          )}
+
           {isLoadingData && (
             <div className="bg-white rounded-xl p-4 border border-slate-200 flex items-center gap-2 text-sm text-slate-600">
               <Loader2 className="w-4 h-4 animate-spin text-indigo-600" aria-hidden="true" />
-              <span>Refreshing protected CMS records...</span>
+              <span>Refreshing real-time CMS records...</span>
             </div>
           )}
 
@@ -1183,6 +1494,11 @@ export default function EventCmsPortal({
                             <td className="py-4 pr-3">
                               <p className="font-semibold text-slate-900">{evt.name}</p>
                               <p className="text-xs text-slate-500 mt-0.5">
+                                {evt.venue || 'Main Auditorium, Block A'} ·{' '}
+                                {evt.speakers?.length ?? 0} speaker
+                                {(evt.speakers?.length ?? 0) === 1 ? '' : 's'}
+                              </p>
+                              <p className="text-[11px] text-slate-400 mt-0.5">
                                 Reg window: {evt.regOpenDate} → {evt.regCloseDate}
                               </p>
                             </td>
@@ -1240,6 +1556,18 @@ export default function EventCmsPortal({
                                 <div className="inline-flex items-center gap-2">
                                   <button
                                     type="button"
+                                    onClick={() => {
+                                      populateEditForm(evt);
+                                      setActiveSection('speakers');
+                                    }}
+                                    aria-label={`Edit details and speakers for ${evt.name}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 text-indigo-700 hover:bg-indigo-50 text-xs font-semibold cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>Speakers / Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
                                     disabled={status.expired}
                                     onClick={() => handleManualExpire(evt.id)}
                                     className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
@@ -1268,25 +1596,271 @@ export default function EventCmsPortal({
             </div>
           )}
 
+          {/* 2B. SPEAKERS & EVENT EDITOR */}
+          {activeSection === 'speakers' && (
+            <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    Event Speakers &amp; Details Editor
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Select an event to customize its dedicated speakers, venue, dates, and registration settings in real time.
+                  </p>
+                </div>
+                {events.length > 0 && (
+                  <div className="min-w-[240px]">
+                    <label
+                      htmlFor="edit-event-selector"
+                      className="sr-only"
+                    >
+                      Select Event to Edit
+                    </label>
+                    <select
+                      id="edit-event-selector"
+                      value={editingEventId}
+                      onChange={(e) => {
+                        const found = events.find((item) => item.id === e.target.value);
+                        if (found) populateEditForm(found);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
+                    >
+                      {events.map((evt) => (
+                        <option key={evt.id} value={evt.id}>
+                          {evt.name} ({isEventExpired(evt) ? 'Expired' : 'Active'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {events.length === 0 ? (
+                <div className="py-10 text-center space-y-3">
+                  <p className="text-sm text-slate-600">
+                    No events available yet. Create an event first to assign speakers.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('create')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <PlusCircle className="w-4 h-4" aria-hidden="true" />
+                    <span>Create Event</span>
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSaveEditedEvent} className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Event Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Event Venue
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editVenue}
+                        onChange={(e) => setEditVenue(e.target.value)}
+                        placeholder="e.g. Main Auditorium, Block A"
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Tagline / Subtitle
+                    </label>
+                    <input
+                      type="text"
+                      value={editTagline}
+                      onChange={(e) => setEditTagline(e.target.value)}
+                      placeholder="Innovate · Connect · Inspire"
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Start Date
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={editStart}
+                        onChange={(e) => setEditStart(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        End Date
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={editEnd}
+                        onChange={(e) => setEditEnd(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Registration Opens
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={editRegOpen}
+                        onChange={(e) => setEditRegOpen(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Registration Closes
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={editRegClose}
+                        onChange={(e) => setEditRegClose(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Max Attendees
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={editMaxAttendees}
+                        onChange={(e) => setEditMaxAttendees(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Registration Page URL
+                      </label>
+                      <input
+                        type="url"
+                        required
+                        value={editUrl}
+                        onChange={(e) => setEditUrl(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      n8n Webhook URL
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      value={editWebhook}
+                      onChange={(e) => setEditWebhook(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
+                    />
+                  </div>
+
+                  <CmsSpeakerEditor
+                    speakers={editSpeakers}
+                    onChange={setEditSpeakers}
+                  />
+
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editAutoExpire}
+                      onChange={(e) => setEditAutoExpire(e.target.checked)}
+                      className="w-4 h-4 rounded text-indigo-600 border-slate-300"
+                    />
+                    <span className="text-sm font-medium text-slate-700">
+                      Enable Auto-Expire when capacity or close date is reached
+                    </span>
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={isSavingEdit}
+                    className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    <Save className="w-4 h-4" aria-hidden="true" />
+                    <span>{isSavingEdit ? 'Saving to Database...' : 'Save Event & Speakers'}</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* 3. CREATE EVENT */}
           {activeSection === 'create' && (
             <div className="bg-white rounded-xl p-6 card-shadow border border-slate-100">
               <h2 className="text-lg font-bold text-slate-900">Create New Event</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Configure event dates, registration window, webhook endpoint, and auto-expiry.
+                Configure event details, venue, dedicated speakers, registration window, webhook endpoint, and auto-expiry.
               </p>
 
               <form onSubmit={handleCreateEventSubmit} className="mt-6 space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Event Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Cloud & Systems Hackathon 2026"
+                      value={evtName}
+                      onChange={(e) => setEvtName(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Venue
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Innovation Auditorium, Block B"
+                      value={evtVenue}
+                      onChange={(e) => setEvtVenue(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                    Event Name
+                    Tagline / Highlight Subtitle
                   </label>
                   <input
                     type="text"
-                    required
-                    placeholder="e.g. Cloud & Systems Hackathon 2026"
-                    value={evtName}
-                    onChange={(e) => setEvtName(e.target.value)}
+                    placeholder="e.g. Build · Ship · Scale"
+                    value={evtTagline}
+                    onChange={(e) => setEvtTagline(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
                   />
                 </div>
@@ -1383,6 +1957,11 @@ export default function EventCmsPortal({
                   />
                 </div>
 
+                <CmsSpeakerEditor
+                  speakers={evtSpeakers}
+                  onChange={setEvtSpeakers}
+                />
+
                 <label className="flex items-center gap-3 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1400,7 +1979,7 @@ export default function EventCmsPortal({
                   disabled={isCreatingEvent}
                   className="px-6 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  {isCreatingEvent ? 'Creating...' : 'Create Event'}
+                  {isCreatingEvent ? 'Saving Event...' : 'Create Event'}
                 </button>
               </form>
             </div>
@@ -1452,7 +2031,7 @@ export default function EventCmsPortal({
                       </h3>
                       <p className="text-xs text-slate-600 mt-1">
                         {needsAuth
-                          ? 'Sign in with Google to create/append TechFest registration spreadsheets and send Gmail confirmations.'
+                          ? 'Sign in with Google to create/append college event registration spreadsheets and send Gmail confirmations.'
                           : `Authenticated as ${workspaceUser?.email}. Access token cached securely in memory.`}
                       </p>
                     </div>
@@ -2104,7 +2683,7 @@ export default function EventCmsPortal({
                   <thead>
                     <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
                       <th className="py-3 pr-4">Attendee</th>
-                      <th className="py-3 px-4">College &amp; Track</th>
+                      <th className="py-3 px-4">Enrolled Event &amp; Track</th>
                       <th className="py-3 px-4">T-Shirt</th>
                       <th className="py-3 px-4">Workspace Status</th>
                       <th className="py-3 pl-4 text-right">Actions</th>
@@ -2118,8 +2697,11 @@ export default function EventCmsPortal({
                           <p className="text-xs text-slate-500">{reg.email}</p>
                         </td>
                         <td className="py-3.5 px-4">
+                          <span className="inline-block px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold mb-1">
+                            {reg.eventName || 'College Summit Event'}
+                          </span>
                           <p className="text-xs font-medium text-slate-800">{reg.college}</p>
-                          <p className="text-xs text-indigo-600 mt-0.5">
+                          <p className="text-xs text-slate-500 mt-0.5">
                             {reg.events.join(', ')}
                           </p>
                         </td>

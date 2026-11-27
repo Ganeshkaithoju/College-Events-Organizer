@@ -1,27 +1,10 @@
-import { EventRecord, ScheduleDay, Speaker, StoredRegistration, WorkflowNodeSpec } from '../types/event';
-
-export const EVENT_TARGET_ISO = '2025-11-15T09:00:00';
-
-export function isEventExpired(evt: EventRecord, nowMs: number = Date.now()): boolean {
-  if (evt.manuallyExpired) return true;
-  if (!evt.autoExpire) return false;
-  if (evt.maxAttendees > 0 && evt.registeredCount >= evt.maxAttendees) return true;
-  const endMs = new Date(`${evt.endDate}T23:59:59`).getTime();
-  return Number.isFinite(endMs) && endMs < nowMs;
-}
-
-export function selectActiveHeroEvent(
-  events: EventRecord[],
-  nowMs: number = Date.now()
-): EventRecord | null {
-  const active = events.filter((evt) => !isEventExpired(evt, nowMs));
-  if (active.length === 0) return null;
-  const upcoming = active.find((evt) => {
-    const endMs = new Date(`${evt.endDate}T23:59:59`).getTime();
-    return !Number.isFinite(endMs) || endMs >= nowMs;
-  });
-  return upcoming ?? active[0];
-}
+import {
+  EventRecord,
+  ScheduleDay,
+  Speaker,
+  StoredRegistration,
+  WorkflowNodeSpec,
+} from '../types/event';
 
 const SHORT_MONTHS = [
   'Jan',
@@ -37,6 +20,7 @@ const SHORT_MONTHS = [
   'Nov',
   'Dec',
 ];
+
 const FULL_MONTHS = [
   'January',
   'February',
@@ -52,15 +36,107 @@ const FULL_MONTHS = [
   'December',
 ];
 
+export const SPEAKER_GRADIENTS = [
+  'from-indigo-600 to-sky-500',
+  'from-sky-500 to-indigo-600',
+  'from-indigo-700 to-cyan-500',
+  'from-blue-600 to-indigo-600',
+  'from-violet-600 to-indigo-500',
+] as const;
+
+export function deriveSpeakerInitials(name: string): string {
+  const cleaned = name
+    .replace(/^(dr\.?|prof\.?|mr\.?|ms\.?|mrs\.?)\s+/i, '')
+    .trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'SP';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 function parseYmd(ymd: string): { year: number; month: number; day: number } | null {
   const parts = ymd.split('-').map(Number);
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
   return { year: parts[0], month: parts[1], day: parts[2] };
 }
 
-export function formatShortEventDate(startDate: string): string {
-  const p = parseYmd(startDate);
-  if (!p) return startDate;
+function parseEndOfDayMs(ymd: string): number {
+  if (!ymd) return Number.NaN;
+  return new Date(`${ymd}T23:59:59`).getTime();
+}
+
+/**
+ * Returns the registration expiration timestamp in ms.
+ * Falls back to event endDate if regCloseDate is absent.
+ */
+export function getRegistrationCloseMs(evt: EventRecord): number {
+  const regCloseMs = parseEndOfDayMs(evt.regCloseDate);
+  if (Number.isFinite(regCloseMs)) return regCloseMs;
+  const endMs = parseEndOfDayMs(evt.endDate);
+  return Number.isFinite(endMs) ? endMs : Number.MAX_SAFE_INTEGER;
+}
+
+export function isEventExpired(
+  evt: EventRecord,
+  nowMs: number = Date.now()
+): boolean {
+  if (evt.manuallyExpired) return true;
+  if (!evt.autoExpire) return false;
+  if (evt.maxAttendees > 0 && evt.registeredCount >= evt.maxAttendees) return true;
+
+  const regCloseMs = parseEndOfDayMs(evt.regCloseDate);
+  if (Number.isFinite(regCloseMs) && regCloseMs < nowMs) return true;
+
+  const endMs = parseEndOfDayMs(evt.endDate);
+  return Number.isFinite(endMs) && endMs < nowMs;
+}
+
+/**
+ * Filters out expired events and orders active events so the event whose
+ * registration expires soonest appears first (e.g. 3 days left before 5 days left).
+ */
+export function sortActiveEventsBySoonestExpiry(
+  events: EventRecord[],
+  nowMs: number = Date.now()
+): EventRecord[] {
+  return events
+    .filter((evt) => !isEventExpired(evt, nowMs))
+    .slice()
+    .sort((a, b) => {
+      const diff = getRegistrationCloseMs(a) - getRegistrationCloseMs(b);
+      if (diff !== 0) return diff;
+      return a.startDate.localeCompare(b.startDate) || a.name.localeCompare(b.name);
+    });
+}
+
+/**
+ * Returns the soonest-expiring active event to feature in the Hero banner.
+ */
+export function selectActiveHeroEvent(
+  events: EventRecord[],
+  nowMs: number = Date.now()
+): EventRecord | null {
+  return sortActiveEventsBySoonestExpiry(events, nowMs)[0] ?? null;
+}
+
+export function getDaysUntilCloseLabel(
+  evt: EventRecord,
+  nowMs: number = Date.now()
+): string {
+  const closeMs = getRegistrationCloseMs(evt);
+  if (!Number.isFinite(closeMs) || closeMs === Number.MAX_SAFE_INTEGER) {
+    return 'Open';
+  }
+  const diffMs = Math.max(0, closeMs - nowMs);
+  const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+  if (days === 0) return 'Closes today';
+  if (days === 1) return '1 day left';
+  return `${days} days left`;
+}
+
+export function formatShortEventDate(ymd: string): string {
+  const p = parseYmd(ymd);
+  if (!p) return ymd;
   return `${SHORT_MONTHS[p.month - 1] || ''} ${p.day}, ${p.year}`;
 }
 
@@ -109,7 +185,7 @@ export const DIETARY_OPTIONS = [
   'Other',
 ] as const;
 
-export const SPEAKERS: Speaker[] = [
+export const DEFAULT_SPEAKERS: Speaker[] = [
   {
     id: 'spk-1',
     name: 'Dr. Kavita Krishnan',
@@ -147,7 +223,7 @@ export const SPEAKERS: Speaker[] = [
 export const SCHEDULE_DAYS: ScheduleDay[] = [
   {
     dayLabel: 'Day 1',
-    dateLabel: 'November 15, 2025',
+    dateLabel: 'Summit Kickoff',
     theme: 'Opening Keynote & Applied AI Track',
     sessions: [
       {
@@ -165,14 +241,14 @@ export const SCHEDULE_DAYS: ScheduleDay[] = [
       {
         time: '02:30 PM – 06:00 PM',
         title: 'Campus Build Hackathon: Problem Statements & Kickoff',
-        speaker: 'TechFest Engineering Guild',
+        speaker: 'Engineering Guild',
         room: 'Central Atrium, Ground Floor',
       },
     ],
   },
   {
     dayLabel: 'Day 2',
-    dateLabel: 'November 16, 2025',
+    dateLabel: 'Hardware & Cloud',
     theme: 'Robotics, Cloud Architecture & Hardware Expo',
     sessions: [
       {
@@ -197,7 +273,7 @@ export const SCHEDULE_DAYS: ScheduleDay[] = [
   },
   {
     dayLabel: 'Day 3',
-    dateLabel: 'November 17, 2025',
+    dateLabel: 'Finals & Showcase',
     theme: 'Security, Venture Pitches & Closing Finale',
     sessions: [
       {
@@ -224,52 +300,31 @@ export const SCHEDULE_DAYS: ScheduleDay[] = [
 
 export const INITIAL_EVENTS: EventRecord[] = [
   {
-    id: 'evt-techfest-2025',
-    name: 'TechFest 2025 — Annual Technology Summit',
-    startDate: '2025-11-15',
-    endDate: '2025-11-17',
-    regOpenDate: '2025-09-15',
-    regCloseDate: '2025-11-14',
-    maxAttendees: 500,
-    registeredCount: 342,
-    registrationUrl: 'https://college-events-organizer.vercel.app/#registration-section',
-    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/event-register',
-    autoExpire: true,
-    manuallyExpired: false,
-  },
-  {
-    id: 'evt-ai-sprint-2025',
+    id: 'evt-ai-sprint-2026',
     name: 'Winter AI Builders Sprint',
+    tagline: 'Innovate · Connect · Inspire',
+    venue: 'Main Auditorium, Block A',
     startDate: '2026-12-10',
     endDate: '2026-12-12',
     regOpenDate: '2026-11-01',
     regCloseDate: '2026-12-08',
     maxAttendees: 200,
     registeredCount: 148,
-    registrationUrl: 'https://college-events-organizer.vercel.app/#ai-sprint',
-    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/ai-sprint-register',
+    registrationUrl: 'https://college-events-organizer.vercel.app/#registration-section',
+    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/event-register',
     autoExpire: true,
     manuallyExpired: false,
-  },
-  {
-    id: 'evt-robotics-bootcamp',
-    name: 'Autonomous Robotics Bootcamp',
-    startDate: '2025-08-20',
-    endDate: '2025-08-21',
-    regOpenDate: '2025-07-01',
-    regCloseDate: '2025-08-15',
-    maxAttendees: 120,
-    registeredCount: 120,
-    registrationUrl: 'https://college-events-organizer.vercel.app/#robotics-bootcamp',
-    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/robotics-register',
-    autoExpire: true,
-    manuallyExpired: true,
+    speakers: DEFAULT_SPEAKERS,
+    lastRegistrationId: 'none',
+    createdAt: '2026-11-01T09:00:00.000Z',
   },
 ];
 
 export const INITIAL_REGISTRATIONS: StoredRegistration[] = [
   {
     id: 'reg-1001',
+    eventId: 'evt-ai-sprint-2026',
+    eventName: 'Winter AI Builders Sprint',
     name: 'Ananya Deshmukh',
     email: 'ananya.deshmukh@nit.edu.in',
     phone: '+91 98201 44512',
@@ -289,6 +344,8 @@ export const INITIAL_REGISTRATIONS: StoredRegistration[] = [
   },
   {
     id: 'reg-1002',
+    eventId: 'evt-ai-sprint-2026',
+    eventName: 'Winter AI Builders Sprint',
     name: 'Rohan Kulkarni',
     email: 'rohan.k@iitb-alumni.org',
     phone: '+91 97654 32109',
@@ -333,7 +390,7 @@ export const N8N_WORKFLOW_NODES: WorkflowNodeSpec[] = [
     nodeType: 'n8n-nodes-base.if',
     status: 'logic',
     configSummary: {
-      'Required Keys': 'name, email, phone, college, year, department, events[], tshirt',
+      'Required Keys': 'eventId, eventName, name, email, phone, college, year, department, events[], tshirt',
       'Email Pattern': '/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/',
       'Phone Digits': '10–13 numeric digits',
       'Branching': 'True → Gmail + Sheets | False → HTTP 400 Error Path',
@@ -351,7 +408,7 @@ export const N8N_WORKFLOW_NODES: WorkflowNodeSpec[] = [
       Resource: 'Message',
       Operation: 'Send',
       To: '={{ $json.body.email }}',
-      Subject: 'Confirmation: TechFest 2025 — Annual Technology Summit',
+      Subject: 'Confirmation: {{ $json.body.eventName }}',
     },
   },
   {
@@ -359,13 +416,13 @@ export const N8N_WORKFLOW_NODES: WorkflowNodeSpec[] = [
     lane: 3,
     step: '03B',
     title: 'Google Sheets Log',
-    subtitle: 'Append row to Registrations sheet',
+    subtitle: 'Append row with Event Name',
     nodeType: 'n8n-nodes-base.googleSheets',
     status: 'action',
     configSummary: {
       Operation: 'Append Row',
-      Document: 'TechFest 2025 Registrations',
-      Columns: 'timestamp, name, email, phone, college, year, department, events, tshirt, dietary',
+      Document: 'College Event Registrations',
+      Columns: 'timestamp, eventName, name, email, phone, college, year, department, events, tshirt, dietary',
     },
   },
   {
@@ -393,7 +450,7 @@ export const N8N_WORKFLOW_NODES: WorkflowNodeSpec[] = [
     configSummary: {
       Resource: 'Message',
       Channel: '#techfest-registrations',
-      Text: 'New TechFest registration: {{ $json.name }} ({{ $json.college }})',
+      Text: 'New {{ $json.eventName }} registration: {{ $json.name }} ({{ $json.college }})',
     },
   },
   {

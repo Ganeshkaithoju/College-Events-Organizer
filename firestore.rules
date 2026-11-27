@@ -1,0 +1,236 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function normalizedEmailId(email) {
+      return email.lower().replace('[^a-z0-9_-]', '_');
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == 'ganeshkaithoju123@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(normalizedEmailId(request.auth.token.email)))
+        );
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidSpeaker(spk) {
+      return spk is map
+        && spk.keys().hasAll(['id', 'name', 'initials', 'role', 'topic', 'avatarGradient'])
+        && spk.keys().hasOnly(['id', 'name', 'initials', 'role', 'topic', 'avatarGradient'])
+        && isValidId(spk.id)
+        && spk.name is string && spk.name.size() >= 1 && spk.name.size() <= 120
+        && spk.initials is string && spk.initials.size() >= 1 && spk.initials.size() <= 6
+        && spk.role is string && spk.role.size() <= 160
+        && spk.topic is string && spk.topic.size() <= 160
+        && spk.avatarGradient is string && spk.avatarGradient.size() <= 80;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'tagline', 'venue', 'startDate', 'endDate',
+          'regOpenDate', 'regCloseDate', 'maxAttendees', 'registeredCount',
+          'registrationUrl', 'autoExpire', 'manuallyExpired', 'speakers',
+          'lastRegistrationId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'tagline', 'venue', 'startDate', 'endDate',
+          'regOpenDate', 'regCloseDate', 'maxAttendees', 'registeredCount',
+          'registrationUrl', 'autoExpire', 'manuallyExpired', 'speakers',
+          'lastRegistrationId', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.tagline is string && data.tagline.size() <= 160
+        && data.venue is string && data.venue.size() >= 1 && data.venue.size() <= 160
+        && isValidDateString(data.startDate)
+        && isValidDateString(data.endDate)
+        && isValidDateString(data.regOpenDate)
+        && isValidDateString(data.regCloseDate)
+        && data.maxAttendees is int && data.maxAttendees >= 1 && data.maxAttendees <= 100000
+        && data.registeredCount is int && data.registeredCount >= 0 && data.registeredCount <= 100000
+        && data.registrationUrl is string && data.registrationUrl.size() >= 1 && data.registrationUrl.size() <= 500
+        && data.autoExpire is bool
+        && data.manuallyExpired is bool
+        && data.speakers is list && data.speakers.size() <= 20
+        && (data.speakers.size() == 0 || isValidSpeaker(data.speakers[0]))
+        && isValidId(data.lastRegistrationId)
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 40;
+    }
+
+    function isValidEventConfig(data) {
+      return data.keys().hasAll(['eventId', 'webhookUrl', 'updatedAt'])
+        && data.keys().hasOnly(['eventId', 'webhookUrl', 'updatedAt'])
+        && isValidId(data.eventId)
+        && data.webhookUrl is string && data.webhookUrl.size() <= 500
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidRegistration(data) {
+      return data.keys().hasAll([
+          'id', 'eventId', 'eventName', 'name', 'email', 'phone', 'college',
+          'year', 'department', 'events', 'tshirt', 'dietary', 'requirements',
+          'referral', 'timestamp', 'source', 'status', 'emailSent', 'sheetSynced'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventId', 'eventName', 'name', 'email', 'phone', 'college',
+          'year', 'department', 'events', 'tshirt', 'dietary', 'requirements',
+          'referral', 'timestamp', 'source', 'status', 'emailSent', 'sheetSynced'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.eventId)
+        && data.eventName is string && data.eventName.size() >= 2 && data.eventName.size() <= 160
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 30
+        && data.college is string && data.college.size() >= 1 && data.college.size() <= 160
+        && data.year is string && data.year.size() >= 1 && data.year.size() <= 40
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 120
+        && data.events is list && data.events.size() >= 1 && data.events.size() <= 10 && data.events[0] is string
+        && data.tshirt is string && data.tshirt.size() >= 1 && data.tshirt.size() <= 4 && data.tshirt in ['S', 'M', 'L', 'XL', 'XXL']
+        && data.dietary is string && data.dietary.size() >= 1 && data.dietary.size() <= 40
+        && data.requirements is string && data.requirements.size() <= 300
+        && data.referral is string && data.referral.size() <= 64
+        && data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 40
+        && data.source is string && data.source.size() <= 20 && data.source in ['public-form', 'webhook-monitor']
+        && data.status is string && data.status.size() <= 20 && data.status in ['Confirmed', 'Pending']
+        && data.emailSent is bool
+        && data.sheetSynced is bool;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'authType', 'isPrimary', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'email', 'authType', 'isPrimary', 'addedBy', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.authType is string && data.authType.size() <= 16 && data.authType in ['google', 'passcode']
+        && data.isPrimary is bool
+        && data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 160
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 40;
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['seeded', 'seededAt'])
+        && data.keys().hasOnly(['seeded', 'seededAt'])
+        && data.seeded is bool
+        && data.seededAt is string && data.seededAt.size() >= 1 && data.seededAt.size() <= 40;
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(eventId) && isValidEvent(incoming()) && incoming().id == eventId;
+      allow update: if isValidId(eventId) && isValidEvent(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'tagline', 'venue', 'startDate', 'endDate',
+              'regOpenDate', 'regCloseDate', 'maxAttendees', 'registeredCount',
+              'registrationUrl', 'autoExpire', 'manuallyExpired', 'speakers',
+              'lastRegistrationId'
+            ])
+          ) || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['registeredCount', 'lastRegistrationId'])
+            && incoming().lastRegistrationId != existing().lastRegistrationId
+            && incoming().registeredCount == existing().registeredCount + 1
+            && incoming().registeredCount <= existing().maxAttendees
+            && !existing().manuallyExpired
+            && !exists(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationId))
+            && existsAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationId))
+            && getAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationId)).data.eventId == eventId
+          )
+        );
+      allow delete: if isAdmin() && isValidId(eventId);
+    }
+
+    match /eventConfigs/{eventId} {
+      allow get: if isAdmin() && isValidId(eventId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(eventId) && isValidEventConfig(incoming())
+        && incoming().eventId == eventId
+        && exists(/databases/$(database)/documents/events/$(eventId));
+      allow update: if isAdmin() && isValidId(eventId) && isValidEventConfig(incoming())
+        && incoming().eventId == existing().eventId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['webhookUrl', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(eventId);
+    }
+
+    match /registrations/{regId} {
+      allow get: if isAdmin() && isValidId(regId);
+      allow list: if isAdmin();
+      allow create: if isValidId(regId)
+        && isValidRegistration(incoming())
+        && incoming().id == regId
+        && exists(/databases/$(database)/documents/events/$(incoming().eventId))
+        && (
+          isAdmin() || (
+            incoming().source == 'public-form'
+            && incoming().status == 'Confirmed'
+            && incoming().emailSent == false
+            && incoming().sheetSynced == false
+          )
+        );
+      allow update: if isAdmin() && isValidId(regId) && isValidRegistration(incoming())
+        && incoming().id == existing().id
+        && incoming().eventId == existing().eventId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['emailSent', 'sheetSynced', 'status']);
+      allow delete: if isAdmin() && isValidId(regId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isAdmin() && isValidId(adminId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming()) && incoming().id == adminId;
+      allow update: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'authType']);
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(configId) && isValidAppConfig(incoming());
+      allow update: if isAdmin() && isValidId(configId) && isValidAppConfig(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'seededAt']);
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

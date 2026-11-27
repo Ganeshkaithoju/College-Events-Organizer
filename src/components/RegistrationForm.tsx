@@ -1,16 +1,20 @@
-import { useState, FormEvent } from 'react';
-import { AlertCircle, Check, Loader2, X } from 'lucide-react';
+import { FormEvent, useEffect, useState } from 'react';
+import { AlertCircle, CalendarCheck, Check, Loader2, X } from 'lucide-react';
 import {
   DIETARY_OPTIONS,
   EVENT_OPTIONS,
   TSHIRT_SIZES,
   YEAR_OPTIONS,
+  formatEventDateRange,
+  formatShortEventDate,
 } from '../data/eventContent';
+import { submitRegistrationToFirestore } from '../lib/firestoreDb';
 import { EventRecord, RegistrationPayload } from '../types/event';
 import ConfirmationView from './ConfirmationView';
 
 interface RegistrationFormProps {
   activeEvent?: EventRecord | null;
+  selectionNonce?: number;
   onRegistrationComplete: () => void;
   onErrorToast: (message: string) => void;
 }
@@ -31,6 +35,7 @@ type FieldName =
 
 export default function RegistrationForm({
   activeEvent,
+  selectionNonce = 0,
   onRegistrationComplete,
   onErrorToast,
 }: RegistrationFormProps) {
@@ -52,6 +57,14 @@ export default function RegistrationForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedData, setSubmittedData] = useState<RegistrationPayload | null>(null);
   const [showTermsModal, setShowTermsModal] = useState(false);
+
+  // When a visitor clicks "Register Now" on a specific event card, reopen the form bound to that event
+  useEffect(() => {
+    if (selectionNonce > 0) {
+      setSubmittedData(null);
+      setSubmitValidationMsg('');
+    }
+  }, [selectionNonce]);
 
   const validateField = (field: FieldName): string => {
     switch (field) {
@@ -76,7 +89,7 @@ export default function RegistrationForm({
       case 'department':
         return department.trim().length > 0 ? '' : 'Department is required.';
       case 'events':
-        return events.length > 0 ? '' : 'Select at least one event.';
+        return events.length > 0 ? '' : 'Select at least one track.';
       case 'tshirt':
         return tshirt ? '' : 'Please choose a T-shirt size.';
       case 'dietary':
@@ -97,11 +110,11 @@ export default function RegistrationForm({
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
 
-  const toggleEvent = (eventName: string) => {
+  const toggleEvent = (eventOption: string) => {
     setEvents((prev) =>
-      prev.includes(eventName)
-        ? prev.filter((item) => item !== eventName)
-        : [...prev, eventName]
+      prev.includes(eventOption)
+        ? prev.filter((item) => item !== eventOption)
+        : [...prev, eventOption]
     );
     setTouched((prev) => ({ ...prev, events: true }));
     setSubmitValidationMsg('');
@@ -112,6 +125,11 @@ export default function RegistrationForm({
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setSubmitValidationMsg('');
+
+    if (!activeEvent) {
+      onErrorToast('No active event is currently open for registration.');
+      return;
+    }
 
     const requiredFields: FieldName[] = [
       'name',
@@ -135,7 +153,7 @@ export default function RegistrationForm({
       college: 'College / Institution',
       year: 'Year of Study',
       department: 'Department',
-      events: 'Events Interested',
+      events: 'Tracks Interested',
       tshirt: 'T-Shirt Size',
       dietary: 'Dietary Preference',
       consent: 'Terms & Privacy Policy',
@@ -166,6 +184,8 @@ export default function RegistrationForm({
     }
 
     const payload: RegistrationPayload = {
+      eventId: activeEvent.id,
+      eventName: activeEvent.name,
       name: name.trim(),
       email: email.trim(),
       phone: phone.trim(),
@@ -219,6 +239,16 @@ export default function RegistrationForm({
         throw new Error(`HTTP ${response.status}`);
       }
 
+      const webhookJson = (await response.json().catch(() => null)) as {
+        registrationId?: string;
+      } | null;
+
+      await submitRegistrationToFirestore(
+        payload,
+        'public-form',
+        webhookJson?.registrationId
+      ).catch(() => null);
+
       onRegistrationComplete();
       setSubmittedData(payload);
       window.setTimeout(() => {
@@ -259,14 +289,33 @@ export default function RegistrationForm({
             activeEvent={activeEvent}
             onReturnToTop={handleReturnToTop}
           />
+        ) : !activeEvent ? (
+          <div className="text-center py-8">
+            <h2 className="text-2xl font-bold text-slate-900">
+              Registrations Currently Closed
+            </h2>
+            <p className="mt-2 text-slate-600 text-sm max-w-md mx-auto">
+              There are no active events open for registration right now. Check back soon when new
+              events are published.
+            </p>
+          </div>
         ) : (
           <>
             <div className="mb-8">
+              <div className="mb-4 inline-flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-semibold">
+                <CalendarCheck className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                <span>Registering for: {activeEvent.name}</span>
+                <span className="text-indigo-500 font-normal">
+                  · {formatEventDateRange(activeEvent.startDate, activeEvent.endDate)} · Closes{' '}
+                  {formatShortEventDate(activeEvent.regCloseDate)}
+                </span>
+              </div>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
                 Secure Your Spot
               </h2>
               <p className="mt-2 text-slate-600 text-base">
-                Fill in your details below. Confirmation will be sent to your email.
+                Fill in your details below. Your selected event is automatically attached to your
+                pass.
               </p>
             </div>
 
@@ -475,18 +524,20 @@ export default function RegistrationForm({
                 </div>
               </div>
 
-              {/* 7. Events Interested (multi-checkbox group) */}
+              {/* 7. Tracks Interested (multi-checkbox group) */}
               <div>
                 <fieldset
                   aria-invalid={Boolean(getFieldError('events'))}
                   aria-describedby={getFieldError('events') ? 'reg-events-error' : undefined}
                 >
                   <legend className="block text-sm font-semibold text-slate-800 mb-2.5">
-                    Events Interested <span className="text-[#EF4444]">*</span>
+                    Tracks Interested <span className="text-[#EF4444]">*</span>
                   </legend>
                   <div
                     className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 p-3.5 rounded-lg border ${
-                      getFieldError('events') ? 'border-[#EF4444] bg-red-50/30' : 'border-slate-200 bg-slate-50/50'
+                      getFieldError('events')
+                        ? 'border-[#EF4444] bg-red-50/30'
+                        : 'border-slate-200 bg-slate-50/50'
                     }`}
                   >
                     {EVENT_OPTIONS.map((eventOption) => {
@@ -524,7 +575,7 @@ export default function RegistrationForm({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {/* 8. T-Shirt Size (radio) */}
+                {/* 8. T-Shirt Size */}
                 <div>
                   <fieldset
                     aria-invalid={Boolean(getFieldError('tshirt'))}
@@ -613,7 +664,7 @@ export default function RegistrationForm({
                 </div>
               </div>
 
-              {/* 10. Special Requirements (textarea, optional, max 300 chars with live counter) */}
+              {/* 10. Special Requirements */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label
@@ -644,7 +695,7 @@ export default function RegistrationForm({
                 </span>
               </div>
 
-              {/* 11. Referral Code (optional) */}
+              {/* 11. Referral Code */}
               <div>
                 <label
                   htmlFor="reg-referral"
@@ -714,12 +765,11 @@ export default function RegistrationForm({
                 </div>
               )}
 
-              {/* Submit Button */}
               <div className="pt-2">
                 <button
                   type="submit"
                   disabled={!consent || isSubmitting}
-                  aria-label="Submit TechFest 2025 Registration"
+                  aria-label={`Complete registration for ${activeEvent.name}`}
                   className="w-full md:w-auto md:min-w-[240px] inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-base px-8 py-3.5 rounded-lg shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                 >
                   {isSubmitting ? (
@@ -737,7 +787,6 @@ export default function RegistrationForm({
         )}
       </div>
 
-      {/* Inline Terms & Privacy Policy Modal */}
       {showTermsModal && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
@@ -748,7 +797,7 @@ export default function RegistrationForm({
           <div className="bg-white rounded-xl max-w-lg w-full p-6 card-shadow border border-slate-200">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <h3 id="terms-modal-title" className="text-lg font-bold text-slate-900">
-                Terms &amp; Privacy Policy — TechFest 2025
+                Terms &amp; Privacy Policy — {activeEvent?.name || 'College Events Portal'}
               </h3>
               <button
                 type="button"
@@ -761,17 +810,17 @@ export default function RegistrationForm({
             </div>
             <div className="mt-4 space-y-3 text-sm text-slate-600 leading-relaxed max-h-72 overflow-y-auto">
               <p>
-                By registering for TechFest 2025 — Annual Technology Summit, you confirm that your
+                By registering for {activeEvent?.name || 'this event'}, you confirm that your
                 academic and contact details are accurate for campus check-in badge issuance.
               </p>
               <p>
-                Your registration details (name, email, phone, college, track selections, T-shirt
-                size, and dietary preferences) are used solely to coordinate event seating, workshop
-                materials, hospitality logistics, and official summit updates.
+                Your registration details (enrolled event, name, email, phone, college, track
+                selections, T-shirt size, and dietary preferences) are used solely to coordinate
+                event seating, workshop materials, hospitality logistics, and official updates.
               </p>
               <p>
-                Attendees are expected to adhere to the Campus Code of Conduct throughout the
-                three-day event at Main Auditorium, Block A and adjacent labs.
+                Attendees are expected to adhere to the Campus Code of Conduct throughout the event
+                at {activeEvent?.venue || 'Main Auditorium, Block A'} and adjacent labs.
               </p>
             </div>
             <div className="mt-6 flex justify-end gap-3">

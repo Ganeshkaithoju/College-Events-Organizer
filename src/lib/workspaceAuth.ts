@@ -1,15 +1,10 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth,
-  signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithPopup,
   User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
-
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+import { auth, firebaseProjectId } from './firebase';
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
@@ -47,6 +42,12 @@ export const initAuth = (
   });
 };
 
+export const subscribeFirebaseAuthUser = (
+  onChange: (user: User | null) => void
+) => {
+  return onAuthStateChanged(auth, onChange);
+};
+
 export const googleSignIn = async (): Promise<{
   user: User;
   accessToken: string;
@@ -74,7 +75,7 @@ export const googleSignIn = async (): Promise<{
           ? window.location.hostname
           : 'this domain';
       throw new Error(
-        `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Project "${firebaseConfig.projectId}" → Authentication → Settings → Authorized domains, or sign in using the Admin Passcode below.`
+        `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Project "${firebaseProjectId}" → Authentication → Settings → Authorized domains, or sign in using the Admin Passcode below.`
       );
     }
     if (code === 'auth/popup-blocked') {

@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import AdminAuthGate from './components/AdminAuthGate';
-import ConfirmationToastContainer from './components/ToastBanner';
+import AvailableEventsSection from './components/AvailableEventsSection';
 import EventCmsPortal from './components/EventCmsPortal';
 import HeroSection from './components/HeroSection';
 import RegistrationForm from './components/RegistrationForm';
 import SpeakersAndSchedule from './components/SpeakersAndSchedule';
-import { INITIAL_EVENTS, selectActiveHeroEvent } from './data/eventContent';
+import ConfirmationToastContainer from './components/ToastBanner';
+import {
+  INITIAL_EVENTS,
+  selectActiveHeroEvent,
+  sortActiveEventsBySoonestExpiry,
+} from './data/eventContent';
+import {
+  fetchPublicEventsFromFirestore,
+  testFirestoreConnection,
+} from './lib/firestoreDb';
 import { SpreadsheetMetadata } from './lib/googleWorkspaceApi';
 import { logout } from './lib/workspaceAuth';
 import { EventRecord } from './types/event';
@@ -21,6 +30,8 @@ export default function App() {
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string>('');
   const [publicEvents, setPublicEvents] = useState<EventRecord[]>(INITIAL_EVENTS);
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [selectionNonce, setSelectionNonce] = useState(0);
 
   // Keep connected Google Sheet metadata alive across CMS <-> Registration Site switches
   const [sheetInput, setSheetInput] = useState('');
@@ -30,24 +41,47 @@ export default function App() {
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const showToast = (type: 'success' | 'error', text: string) => {
+  const showToast = useCallback((type: 'success' | 'error', text: string) => {
     const id = Date.now();
     setToasts((prev) => [...prev, { id, type, text }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 3000);
-  };
+  }, []);
+
+  useEffect(() => {
+    testFirestoreConnection().catch(() => null);
+  }, []);
 
   const fetchPublicEvents = useCallback(async () => {
     try {
-      const res = await fetch('/api/public/events');
-      if (!res.ok) return;
-      const data = (await res.json()) as { events?: EventRecord[] };
-      if (Array.isArray(data.events)) {
-        setPublicEvents(data.events);
+      const { events: firestoreEvents, seeded } =
+        await fetchPublicEventsFromFirestore();
+      if (seeded) {
+        setPublicEvents(firestoreEvents);
+        return;
       }
+
+      const res = await fetch('/api/public/events');
+      if (res.ok) {
+        const data = (await res.json()) as { events?: EventRecord[] };
+        if (Array.isArray(data.events) && data.events.length > 0) {
+          setPublicEvents(data.events);
+          return;
+        }
+      }
+      setPublicEvents(firestoreEvents);
     } catch {
-      // Keep current events in memory if offline
+      try {
+        const res = await fetch('/api/public/events');
+        if (!res.ok) return;
+        const data = (await res.json()) as { events?: EventRecord[] };
+        if (Array.isArray(data.events)) {
+          setPublicEvents(data.events);
+        }
+      } catch {
+        // Keep current events in memory if offline
+      }
     }
   }, []);
 
@@ -55,6 +89,16 @@ export default function App() {
     if (activeView === 'public') {
       fetchPublicEvents();
     }
+  }, [activeView, fetchPublicEvents]);
+
+  // Refresh public events when browser tab regains focus so deletions/edits reflect immediately
+  useEffect(() => {
+    if (activeView !== 'public') return;
+    const handleFocus = () => {
+      fetchPublicEvents();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
   }, [activeView, fetchPublicEvents]);
 
   // Validate active admin token if user re-enters CMS view
@@ -98,7 +142,20 @@ export default function App() {
     showToast('error', 'Admin session expired. Please sign in again.');
   };
 
+  const activeEvents = sortActiveEventsBySoonestExpiry(publicEvents);
   const activeHeroEvent = selectActiveHeroEvent(publicEvents);
+  const targetRegistrationEvent =
+    activeEvents.find((evt) => evt.id === selectedEventId) ?? activeHeroEvent;
+
+  const handleSelectEventForRegistration = (evt: EventRecord) => {
+    setSelectedEventId(evt.id);
+    setSelectionNonce((prev) => prev + 1);
+    window.setTimeout(() => {
+      document
+        .getElementById('registration-section')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 30);
+  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
@@ -107,10 +164,17 @@ export default function App() {
           <HeroSection
             events={publicEvents}
             onOpenCms={() => setActiveView('cms')}
+            onRegisterEvent={handleSelectEventForRegistration}
           />
-          <SpeakersAndSchedule />
+          <AvailableEventsSection
+            events={publicEvents}
+            selectedEventId={targetRegistrationEvent?.id}
+            onRegisterEvent={handleSelectEventForRegistration}
+          />
+          <SpeakersAndSchedule activeEvent={targetRegistrationEvent} />
           <RegistrationForm
-            activeEvent={activeHeroEvent}
+            activeEvent={targetRegistrationEvent}
+            selectionNonce={selectionNonce}
             onRegistrationComplete={() => {
               fetchPublicEvents();
               showToast('success', 'Registration published successfully!');
@@ -135,7 +199,10 @@ export default function App() {
           onSelectedTabTitleChange={setSelectedTabTitle}
           sheetPreviewRows={sheetPreviewRows}
           onSheetPreviewRowsChange={setSheetPreviewRows}
-          onBackToPublic={() => setActiveView('public')}
+          onBackToPublic={() => {
+            fetchPublicEvents();
+            setActiveView('public');
+          }}
           onLockCms={handleLockCms}
           onSessionExpired={handleSessionExpired}
           onEventsChange={setPublicEvents}
@@ -143,7 +210,6 @@ export default function App() {
         />
       )}
 
-      {/* Toast Notifications (3s timeout) */}
       <ConfirmationToastContainer
         toasts={toasts}
         onDismiss={(id) =>
