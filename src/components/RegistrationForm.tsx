@@ -6,10 +6,11 @@ import {
   TSHIRT_SIZES,
   YEAR_OPTIONS,
 } from '../data/eventContent';
-import { RegistrationPayload } from '../types/event';
+import { EventRecord, RegistrationPayload } from '../types/event';
 import ConfirmationView from './ConfirmationView';
 
 interface RegistrationFormProps {
+  activeEvent?: EventRecord | null;
   onRegistrationComplete: () => void;
   onErrorToast: (message: string) => void;
 }
@@ -29,6 +30,7 @@ type FieldName =
   | 'consent';
 
 export default function RegistrationForm({
+  activeEvent,
   onRegistrationComplete,
   onErrorToast,
 }: RegistrationFormProps) {
@@ -254,6 +256,7 @@ export default function RegistrationForm({
         {submittedData ? (
           <ConfirmationView
             registration={submittedData}
+            activeEvent={activeEvent}
             onReturnToTop={handleReturnToTop}
           />
         ) : (

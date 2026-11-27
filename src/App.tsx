@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import AdminAuthGate from './components/AdminAuthGate';
 import ConfirmationToastContainer from './components/ToastBanner';
 import EventCmsPortal from './components/EventCmsPortal';
 import HeroSection from './components/HeroSection';
 import RegistrationForm from './components/RegistrationForm';
 import SpeakersAndSchedule from './components/SpeakersAndSchedule';
+import { INITIAL_EVENTS, selectActiveHeroEvent } from './data/eventContent';
+import { SpreadsheetMetadata } from './lib/googleWorkspaceApi';
 import { logout } from './lib/workspaceAuth';
+import { EventRecord } from './types/event';
 
 interface ToastMessage {
   id: number;
@@ -17,6 +20,14 @@ export default function App() {
   const [activeView, setActiveView] = useState<'public' | 'cms'>('public');
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string>('');
+  const [publicEvents, setPublicEvents] = useState<EventRecord[]>(INITIAL_EVENTS);
+
+  // Keep connected Google Sheet metadata alive across CMS <-> Registration Site switches
+  const [sheetInput, setSheetInput] = useState('');
+  const [sheetMeta, setSheetMeta] = useState<SpreadsheetMetadata | null>(null);
+  const [selectedTabTitle, setSelectedTabTitle] = useState('');
+  const [sheetPreviewRows, setSheetPreviewRows] = useState<string[][]>([]);
+
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
@@ -26,6 +37,25 @@ export default function App() {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 3000);
   };
+
+  const fetchPublicEvents = useCallback(async () => {
+    try {
+      const res = await fetch('/api/public/events');
+      if (!res.ok) return;
+      const data = (await res.json()) as { events?: EventRecord[] };
+      if (Array.isArray(data.events)) {
+        setPublicEvents(data.events);
+      }
+    } catch {
+      // Keep current events in memory if offline
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeView === 'public') {
+      fetchPublicEvents();
+    }
+  }, [activeView, fetchPublicEvents]);
 
   // Validate active admin token if user re-enters CMS view
   useEffect(() => {
@@ -55,6 +85,9 @@ export default function App() {
   const handleLockCms = async () => {
     setAdminToken(null);
     setAdminEmail('');
+    setSheetMeta(null);
+    setSelectedTabTitle('');
+    setSheetPreviewRows([]);
     await logout().catch(() => null);
     setActiveView('public');
   };
@@ -65,16 +98,23 @@ export default function App() {
     showToast('error', 'Admin session expired. Please sign in again.');
   };
 
+  const activeHeroEvent = selectActiveHeroEvent(publicEvents);
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
       {activeView === 'public' ? (
         <main>
-          <HeroSection onOpenCms={() => setActiveView('cms')} />
+          <HeroSection
+            events={publicEvents}
+            onOpenCms={() => setActiveView('cms')}
+          />
           <SpeakersAndSchedule />
           <RegistrationForm
-            onRegistrationComplete={() =>
-              showToast('success', 'Registration published successfully!')
-            }
+            activeEvent={activeHeroEvent}
+            onRegistrationComplete={() => {
+              fetchPublicEvents();
+              showToast('success', 'Registration published successfully!');
+            }}
             onErrorToast={(msg) => showToast('error', msg)}
           />
         </main>
@@ -87,9 +127,18 @@ export default function App() {
         <EventCmsPortal
           adminToken={adminToken}
           adminEmail={adminEmail}
+          sheetInput={sheetInput}
+          onSheetInputChange={setSheetInput}
+          sheetMeta={sheetMeta}
+          onSheetMetaChange={setSheetMeta}
+          selectedTabTitle={selectedTabTitle}
+          onSelectedTabTitleChange={setSelectedTabTitle}
+          sheetPreviewRows={sheetPreviewRows}
+          onSheetPreviewRowsChange={setSheetPreviewRows}
           onBackToPublic={() => setActiveView('public')}
           onLockCms={handleLockCms}
           onSessionExpired={handleSessionExpired}
+          onEventsChange={setPublicEvents}
           onToast={showToast}
         />
       )}

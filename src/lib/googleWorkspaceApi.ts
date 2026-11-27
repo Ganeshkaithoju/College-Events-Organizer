@@ -224,9 +224,14 @@ function escapeHtml(value: string): string {
 
 export async function sendConfirmationEmailViaGmail(
   accessToken: string,
-  registration: StoredRegistration
+  registration: StoredRegistration,
+  eventDetails?: { name: string; dateRange: string }
 ): Promise<{ id: string }> {
-  const subject = 'Confirmation: TechFest 2025 — Annual Technology Summit';
+  const eventName = eventDetails?.name || 'TechFest 2025 — Annual Technology Summit';
+  const eventDateRange = eventDetails?.dateRange || 'November 15–17, 2025';
+  const subject = `Confirmation: ${eventName}`;
+  const safeEventName = escapeHtml(eventName);
+  const safeDateRange = escapeHtml(eventDateRange);
   const safeName = escapeHtml(registration.name);
   const safeCollege = escapeHtml(registration.college);
   const safeYear = escapeHtml(registration.year);
@@ -237,13 +242,13 @@ export async function sendConfirmationEmailViaGmail(
   const htmlBody = `
     <div style="font-family: Inter, Arial, sans-serif; color: #0f172a; max-width: 600px; margin: 0 auto; padding: 24px;">
       <div style="background: linear-gradient(135deg, #4f46e5, #0ea5e9); padding: 24px; border-radius: 12px; color: #ffffff;">
-        <h1 style="margin: 0; font-size: 22px;">TechFest 2025 — Annual Technology Summit</h1>
-        <p style="margin: 8px 0 0; opacity: 0.9;">November 15–17, 2025 · Main Auditorium, Block A</p>
+        <h1 style="margin: 0; font-size: 22px;">${safeEventName}</h1>
+        <p style="margin: 8px 0 0; opacity: 0.9;">${safeDateRange} · Main Auditorium, Block A</p>
       </div>
       <div style="padding: 24px 0;">
         <p style="font-size: 16px;">Hi ${safeName},</p>
         <p style="font-size: 15px; line-height: 1.6;">
-          Your registration for <strong>TechFest 2025</strong> is confirmed! Below is a summary of your pass details:
+          Your registration for <strong>${safeEventName}</strong> is confirmed! Below is a summary of your pass details:
         </p>
         <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
           <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;">College</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeCollege}</td></tr>

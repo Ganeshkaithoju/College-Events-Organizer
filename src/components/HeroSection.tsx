@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Calendar, MapPin, Mic, SlidersHorizontal, Ticket, Users } from 'lucide-react';
-import { EVENT_TARGET_ISO } from '../data/eventContent';
+import {
+  EVENT_TARGET_ISO,
+  formatEventDateRange,
+  formatShortEventDate,
+  selectActiveHeroEvent,
+} from '../data/eventContent';
+import { EventRecord } from '../types/event';
 
 interface HeroSectionProps {
+  events: EventRecord[];
   onOpenCms: () => void;
 }
 
@@ -15,7 +22,7 @@ interface CountdownState {
 
 function calculateCountdown(targetIso: string): CountdownState {
   const targetMs = new Date(targetIso).getTime();
-  const diff = Math.max(0, targetMs - Date.now());
+  const diff = Number.isFinite(targetMs) ? Math.max(0, targetMs - Date.now()) : 0;
   const days = Math.floor(diff / (1000 * 60 * 60 * 24));
   const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
   const minutes = Math.floor((diff / (1000 * 60)) % 60);
@@ -27,20 +34,44 @@ function padTwo(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-export default function HeroSection({ onOpenCms }: HeroSectionProps) {
+export default function HeroSection({ events, onOpenCms }: HeroSectionProps) {
+  const activeEvent = selectActiveHeroEvent(events);
+  const displayEvent = activeEvent ?? events[0] ?? null;
+
+  const eventTitle = displayEvent?.name || 'TechFest 2025 — Annual Technology Summit';
+  const eventDateLabel = displayEvent
+    ? formatEventDateRange(displayEvent.startDate, displayEvent.endDate)
+    : 'November 15–17, 2025';
+  const countdownTargetIso = activeEvent
+    ? `${activeEvent.startDate}T09:00:00`
+    : displayEvent
+    ? `${displayEvent.startDate}T09:00:00`
+    : EVENT_TARGET_ISO;
+  const countdownHeading = activeEvent
+    ? `Countdown to Event Kickoff (${formatShortEventDate(activeEvent.startDate)})`
+    : 'Event Concluded · No Active Upcoming Event';
+
   const [countdown, setCountdown] = useState<CountdownState>(() =>
-    calculateCountdown(EVENT_TARGET_ISO)
+    activeEvent
+      ? calculateCountdown(countdownTargetIso)
+      : { days: 0, hours: 0, minutes: 0, seconds: 0 }
   );
 
   useEffect(() => {
+    if (!activeEvent) {
+      setCountdown({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+      return;
+    }
+
+    setCountdown(calculateCountdown(countdownTargetIso));
     const intervalId = window.setInterval(() => {
-      setCountdown(calculateCountdown(EVENT_TARGET_ISO));
+      setCountdown(calculateCountdown(countdownTargetIso));
     }, 1000);
 
     return () => {
       window.clearInterval(intervalId);
     };
-  }, []);
+  }, [activeEvent, countdownTargetIso]);
 
   const handleScrollToForm = () => {
     const el = document.getElementById('registration-section');
@@ -56,9 +87,11 @@ export default function HeroSection({ onOpenCms }: HeroSectionProps) {
     { label: 'Seconds', value: countdown.seconds },
   ];
 
+  const expectedCapacity = displayEvent?.maxAttendees || 500;
+
   const highlights = [
     {
-      title: '500+ Attendees Expected',
+      title: `${expectedCapacity}+ Attendees Expected`,
       description: 'Engineers, student builders, and researchers across 40+ colleges.',
       Icon: Users,
     },
@@ -116,7 +149,7 @@ export default function HeroSection({ onOpenCms }: HeroSectionProps) {
 
           {/* 2. Event Name */}
           <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight text-balance">
-            TechFest 2025 — Annual Technology Summit
+            {eventTitle}
           </h1>
 
           {/* 3. Tagline */}
@@ -128,7 +161,7 @@ export default function HeroSection({ onOpenCms }: HeroSectionProps) {
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <span className="inline-flex items-center gap-2 bg-white text-indigo-700 px-4 py-1.5 rounded-full text-sm font-semibold shadow-sm">
               <Calendar className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
-              <span>November 15–17, 2025</span>
+              <span>{eventDateLabel}</span>
             </span>
             <span className="inline-flex items-center gap-2 bg-white text-indigo-700 px-4 py-1.5 rounded-full text-sm font-semibold shadow-sm">
               <MapPin className="w-4 h-4 text-sky-500 shrink-0" aria-hidden="true" />
@@ -139,13 +172,13 @@ export default function HeroSection({ onOpenCms }: HeroSectionProps) {
           {/* 6. Live Countdown Timer */}
           <div className="mt-8">
             <p className="text-xs font-semibold uppercase tracking-wider text-sky-100 mb-3">
-              Countdown to Summit Kickoff (Nov 15, 2025)
+              {countdownHeading}
             </p>
             <div
               className="grid grid-cols-4 gap-2 sm:gap-4 max-w-md mx-auto"
               role="timer"
               aria-live="off"
-              aria-label="Countdown to November 15, 2025"
+              aria-label={`Countdown to ${eventDateLabel}`}
             >
               {countdownUnits.map((unit) => (
                 <div
@@ -168,7 +201,7 @@ export default function HeroSection({ onOpenCms }: HeroSectionProps) {
             <button
               type="button"
               onClick={handleScrollToForm}
-              aria-label="Register Now for TechFest 2025"
+              aria-label={`Register Now for ${eventTitle}`}
               className="inline-flex items-center justify-center bg-white text-indigo-600 hover:bg-indigo-50 font-semibold text-base px-8 py-3.5 rounded-lg shadow-lg transition-transform duration-150 active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
               Register Now

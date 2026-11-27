@@ -2,6 +2,86 @@ import { EventRecord, ScheduleDay, Speaker, StoredRegistration, WorkflowNodeSpec
 
 export const EVENT_TARGET_ISO = '2025-11-15T09:00:00';
 
+export function isEventExpired(evt: EventRecord, nowMs: number = Date.now()): boolean {
+  if (evt.manuallyExpired) return true;
+  if (!evt.autoExpire) return false;
+  if (evt.maxAttendees > 0 && evt.registeredCount >= evt.maxAttendees) return true;
+  const endMs = new Date(`${evt.endDate}T23:59:59`).getTime();
+  return Number.isFinite(endMs) && endMs < nowMs;
+}
+
+export function selectActiveHeroEvent(
+  events: EventRecord[],
+  nowMs: number = Date.now()
+): EventRecord | null {
+  const active = events.filter((evt) => !isEventExpired(evt, nowMs));
+  if (active.length === 0) return null;
+  const upcoming = active.find((evt) => {
+    const endMs = new Date(`${evt.endDate}T23:59:59`).getTime();
+    return !Number.isFinite(endMs) || endMs >= nowMs;
+  });
+  return upcoming ?? active[0];
+}
+
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+const FULL_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+function parseYmd(ymd: string): { year: number; month: number; day: number } | null {
+  const parts = ymd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  return { year: parts[0], month: parts[1], day: parts[2] };
+}
+
+export function formatShortEventDate(startDate: string): string {
+  const p = parseYmd(startDate);
+  if (!p) return startDate;
+  return `${SHORT_MONTHS[p.month - 1] || ''} ${p.day}, ${p.year}`;
+}
+
+export function formatEventDateRange(startDate: string, endDate: string): string {
+  const s = parseYmd(startDate);
+  const e = parseYmd(endDate);
+  if (!s || !e) return `${startDate} – ${endDate}`;
+  const sMonth = FULL_MONTHS[s.month - 1] || '';
+  const eMonth = FULL_MONTHS[e.month - 1] || '';
+  if (s.year === e.year && s.month === e.month && s.day === e.day) {
+    return `${sMonth} ${s.day}, ${s.year}`;
+  }
+  if (s.year === e.year && s.month === e.month) {
+    return `${sMonth} ${s.day}–${e.day}, ${s.year}`;
+  }
+  if (s.year === e.year) {
+    return `${SHORT_MONTHS[s.month - 1]} ${s.day} – ${SHORT_MONTHS[e.month - 1]} ${e.day}, ${s.year}`;
+  }
+  return `${SHORT_MONTHS[s.month - 1]} ${s.day}, ${s.year} – ${SHORT_MONTHS[e.month - 1]} ${e.day}, ${e.year}`;
+}
+
 export const YEAR_OPTIONS = [
   '1st',
   '2nd',

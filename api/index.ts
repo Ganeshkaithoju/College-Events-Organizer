@@ -702,8 +702,16 @@ export function createApiApp(): express.Express {
     };
 
     registrations.unshift(newRecord);
-    if (events[0]) {
-      events[0].registeredCount += 1;
+    const activeTargetEvent =
+      events.find(
+        (evt) =>
+          !evt.manuallyExpired &&
+          (!evt.autoExpire ||
+            (evt.registeredCount < evt.maxAttendees &&
+              new Date(`${evt.endDate}T23:59:59`).getTime() >= Date.now()))
+      ) || events[0];
+    if (activeTargetEvent) {
+      activeTargetEvent.registeredCount += 1;
     }
 
     res.status(200).json({
@@ -718,6 +726,17 @@ export function createApiApp(): express.Express {
       registrationId: newRecord.id,
       timestamp: newRecord.timestamp,
     });
+  });
+
+  // ==========================================
+  // PUBLIC SANITIZED EVENT LISTING
+  // ==========================================
+  app.get('/api/public/events', (_req, res) => {
+    const publicEvents = events.map(({ webhookUrl: _wh, ...safeEvent }) => ({
+      ...safeEvent,
+      webhookUrl: '',
+    }));
+    res.json({ events: publicEvents });
   });
 
   // ==========================================
@@ -786,6 +805,203 @@ export function createApiApp(): express.Express {
     }
     event.manuallyExpired = true;
     res.json({ event });
+  });
+
+  app.delete('/api/events/:id', requireAdmin, (req, res) => {
+    const { id } = req.params;
+    const idx = events.findIndex((e) => e.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Event not found' });
+      return;
+    }
+    events.splice(idx, 1);
+    res.json({ deletedId: id });
+  });
+
+  app.post('/api/admin/verify-connection', requireAdmin, async (req, res) => {
+    const type = typeof req.body?.type === 'string' ? req.body.type : '';
+    const config = (req.body?.config || {}) as Record<string, unknown>;
+
+    if (type === 'n8n') {
+      const instanceUrl =
+        typeof config.instanceUrl === 'string' ? config.instanceUrl.trim() : '';
+      const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : '';
+      const webhookPath =
+        typeof config.webhookPath === 'string' ? config.webhookPath.trim() : '';
+
+      if (!instanceUrl) {
+        res.status(400).json({ ok: false, error: 'n8n Instance URL is required.' });
+        return;
+      }
+
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(instanceUrl);
+      } catch {
+        res.status(400).json({ ok: false, error: 'Invalid n8n Instance URL format.' });
+        return;
+      }
+
+      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+        res.status(400).json({ ok: false, error: 'URL must use http or https.' });
+        return;
+      }
+
+      const host = parsedUrl.hostname.toLowerCase();
+      const isPrivateHost =
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host === '0.0.0.0' ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('169.254.') ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+      if (isPrivateHost) {
+        res.status(400).json({
+          ok: false,
+          error: 'Private or loopback hostnames are not permitted for external probes.',
+        });
+        return;
+      }
+
+      // If pointing at the deployed app itself, verify the built-in webhook handler directly
+      if (host === 'college-events-organizer.vercel.app') {
+        res.json({
+          ok: true,
+          message: `Built-in webhook endpoint ${parsedUrl.origin}${
+            webhookPath || '/api/webhook/event-register'
+          } is active (no external n8n API key required).`,
+        });
+        return;
+      }
+
+      if (!apiKey) {
+        res.status(400).json({
+          ok: false,
+          error: 'n8n API Key is required to authenticate against an external n8n instance.',
+        });
+        return;
+      }
+
+      try {
+        const probeRes = await fetch(
+          `${parsedUrl.origin}/api/v1/workflows?limit=1`,
+          {
+            headers: { 'X-N8N-API-KEY': apiKey },
+            signal: AbortSignal.timeout(6000),
+          }
+        );
+        if (!probeRes.ok) {
+          res.status(400).json({
+            ok: false,
+            error: `External n8n instance responded with HTTP ${probeRes.status}. Check Instance URL and API key.`,
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          message: `Connected to external n8n at ${parsedUrl.origin} (HTTP ${probeRes.status}).`,
+        });
+      } catch {
+        res.status(502).json({
+          ok: false,
+          error: `Could not reach external n8n instance at ${parsedUrl.origin}.`,
+        });
+      }
+      return;
+    }
+
+    if (type === 'slack') {
+      const botToken = typeof config.botToken === 'string' ? config.botToken.trim() : '';
+      const channelId = typeof config.channelId === 'string' ? config.channelId.trim() : '';
+      if (!botToken || !botToken.startsWith('xoxb-')) {
+        res.status(400).json({
+          ok: false,
+          error: 'A valid Slack Bot Token starting with "xoxb-" is required.',
+        });
+        return;
+      }
+      if (!channelId) {
+        res.status(400).json({ ok: false, error: 'Target Slack Channel is required.' });
+        return;
+      }
+      try {
+        const slackRes = await fetch('https://slack.com/api/auth.test', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${botToken}` },
+          signal: AbortSignal.timeout(6000),
+        });
+        const slackJson = (await slackRes.json()) as { ok?: boolean; error?: string; team?: string };
+        if (!slackJson.ok) {
+          res.status(400).json({
+            ok: false,
+            error: `Slack auth failed: ${slackJson.error || 'invalid_auth'}`,
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          message: `Verified Slack workspace "${slackJson.team || 'Connected'}" for channel ${channelId}.`,
+        });
+      } catch {
+        res.status(502).json({ ok: false, error: 'Unable to reach Slack API.' });
+      }
+      return;
+    }
+
+    if (type === 'smtp') {
+      const host = typeof config.host === 'string' ? config.host.trim() : '';
+      const port = Number(config.port);
+      const username = typeof config.username === 'string' ? config.username.trim() : '';
+      const password = typeof config.password === 'string' ? config.password.trim() : '';
+      if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
+        res.status(400).json({ ok: false, error: 'Valid SMTP host and port are required.' });
+        return;
+      }
+      if (!username || !password) {
+        res.status(400).json({
+          ok: false,
+          error: 'SMTP Username and App Password are required (use Google Workspace Gmail OAuth tab if you want zero-password sending).',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        message: `SMTP settings validated for ${username}@${host}:${port}.`,
+      });
+      return;
+    }
+
+    if (type === 'sheets') {
+      const email =
+        typeof config.serviceAccountEmail === 'string'
+          ? config.serviceAccountEmail.trim()
+          : '';
+      const privateKey =
+        typeof config.privateKey === 'string' ? config.privateKey.trim() : '';
+      if (!EMAIL_REGEX.test(email) || !email.endsWith('.gserviceaccount.com')) {
+        res.status(400).json({
+          ok: false,
+          error: 'Valid Google Service Account email (*.gserviceaccount.com) is required.',
+        });
+        return;
+      }
+      if (!privateKey.includes('BEGIN PRIVATE KEY')) {
+        res.status(400).json({
+          ok: false,
+          error: 'Valid PEM Private Key (-----BEGIN PRIVATE KEY-----) is required.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        message: `Service Account format verified for ${email}.`,
+      });
+      return;
+    }
+
+    res.status(400).json({ ok: false, error: 'Unsupported credential type.' });
   });
 
   app.all('/api/*', (_req, res) => {

@@ -1,26 +1,44 @@
 import { CalendarPlus, Share2, ArrowUp } from 'lucide-react';
-import { RegistrationPayload } from '../types/event';
+import { formatEventDateRange } from '../data/eventContent';
+import { EventRecord, RegistrationPayload } from '../types/event';
 
 interface ConfirmationViewProps {
   registration: RegistrationPayload;
+  activeEvent?: EventRecord | null;
   onReturnToTop: () => void;
+}
+
+function toCalendarDateToken(ymd: string, timeToken: string): string {
+  return `${ymd.replace(/-/g, '')}T${timeToken}`;
 }
 
 export default function ConfirmationView({
   registration,
+  activeEvent,
   onReturnToTop,
 }: ConfirmationViewProps) {
+  const eventTitle = activeEvent?.name || 'TechFest 2025 — Annual Technology Summit';
+  const startToken = activeEvent
+    ? toCalendarDateToken(activeEvent.startDate, '090000')
+    : '20251115T090000';
+  const endToken = activeEvent
+    ? toCalendarDateToken(activeEvent.endDate, '210000')
+    : '20251117T210000';
+  const dateLabel = activeEvent
+    ? formatEventDateRange(activeEvent.startDate, activeEvent.endDate)
+    : 'Nov 15–17';
+
   const calendarParams = new URLSearchParams({
     action: 'TEMPLATE',
-    text: 'TechFest 2025 — Annual Technology Summit',
-    dates: '20251115T090000/20251117T210000',
+    text: eventTitle,
+    dates: `${startToken}/${endToken}`,
     details: `Registered attendee: ${registration.name}. Selected tracks: ${registration.events.join(', ')}. Event portal: https://college-events-organizer.vercel.app/`,
     location: 'Main Auditorium, Block A',
   });
   const googleCalendarUrl = `https://calendar.google.com/calendar/render?${calendarParams.toString()}`;
 
   const whatsappText = encodeURIComponent(
-    `I just registered for TechFest 2025 — Annual Technology Summit (Nov 15–17, Main Auditorium, Block A)! Join me for ${registration.events.join(', ')}: https://college-events-organizer.vercel.app/`
+    `I just registered for ${eventTitle} (${dateLabel}, Main Auditorium, Block A)! Join me for ${registration.events.join(', ')}: https://college-events-organizer.vercel.app/`
   );
   const whatsappUrl = `https://wa.me/?text=${whatsappText}`;
 

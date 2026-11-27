@@ -29,6 +29,9 @@ import {
   INITIAL_EVENTS,
   INITIAL_REGISTRATIONS,
   N8N_WORKFLOW_NODES,
+  formatEventDateRange,
+  isEventExpired,
+  selectActiveHeroEvent,
 } from '../data/eventContent';
 import {
   appendRegistrationRows,
@@ -52,9 +55,18 @@ import WorkspaceConfirmModal, { WorkspaceConfirmAction } from './WorkspaceConfir
 interface EventCmsPortalProps {
   adminToken: string;
   adminEmail: string;
+  sheetInput: string;
+  onSheetInputChange: (val: string) => void;
+  sheetMeta: SpreadsheetMetadata | null;
+  onSheetMetaChange: (meta: SpreadsheetMetadata | null) => void;
+  selectedTabTitle: string;
+  onSelectedTabTitleChange: (tab: string) => void;
+  sheetPreviewRows: string[][];
+  onSheetPreviewRowsChange: (rows: string[][]) => void;
   onBackToPublic: () => void;
   onLockCms: () => void;
   onSessionExpired: () => void;
+  onEventsChange?: (events: EventRecord[]) => void;
   onToast: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -123,15 +135,26 @@ const WEBHOOK_PRESETS: Record<'full' | 'minimal' | 'invalid', string> = {
 export default function EventCmsPortal({
   adminToken,
   adminEmail,
+  sheetInput,
+  onSheetInputChange,
+  sheetMeta,
+  onSheetMetaChange,
+  selectedTabTitle,
+  onSelectedTabTitleChange,
+  sheetPreviewRows,
+  onSheetPreviewRowsChange,
   onBackToPublic,
   onLockCms,
   onSessionExpired,
+  onEventsChange,
   onToast,
 }: EventCmsPortalProps) {
   const [events, setEvents] = useState<EventRecord[]>(INITIAL_EVENTS);
   const [registrations, setRegistrations] =
     useState<StoredRegistration[]>(INITIAL_REGISTRATIONS);
   const [isLoadingData, setIsLoadingData] = useState(true);
+  const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(null);
+  const [isDeletingEvent, setIsDeletingEvent] = useState(false);
 
   const [activeSection, setActiveSection] = useState<CmsSection>('dashboard');
   const [selectedNode, setSelectedNode] = useState<WorkflowNodeSpec>(N8N_WORKFLOW_NODES[0]);
@@ -141,12 +164,12 @@ export default function EventCmsPortal({
   const [needsAuth, setNeedsAuth] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // Connected Spreadsheet State
-  const [sheetInput, setSheetInput] = useState('');
-  const [sheetMeta, setSheetMeta] = useState<SpreadsheetMetadata | null>(null);
-  const [selectedTabTitle, setSelectedTabTitle] = useState('');
-  const [sheetPreviewRows, setSheetPreviewRows] = useState<string[][]>([]);
+  // Connected Spreadsheet Loading & Live Diagnostics State
   const [isLoadingSheet, setIsLoadingSheet] = useState(false);
+  const [isRunningDiagnostics, setIsRunningDiagnostics] = useState(false);
+  const [diagnosticResults, setDiagnosticResults] = useState<
+    Array<{ label: string; ok: boolean; detail: string }>
+  >([]);
 
   // Explicit Confirmation Modal for Workspace Mutations
   const [confirmAction, setConfirmAction] = useState<WorkspaceConfirmAction | null>(null);
@@ -194,7 +217,10 @@ export default function EventCmsPortal({
       channelId: '#techfest-registrations',
     },
   });
-  const [credTestStatus, setCredTestStatus] = useState<Record<string, string>>({});
+  const [credTestStatus, setCredTestStatus] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
+  const [isTestingCred, setIsTestingCred] = useState(false);
 
   // Webhook Monitor State
   const [webhookPayload, setWebhookPayload] = useState<string>(WEBHOOK_PRESETS.full);
@@ -230,7 +256,10 @@ export default function EventCmsPortal({
 
       if (evtRes.ok) {
         const evtJson = await evtRes.json();
-        if (evtJson?.events) setEvents(evtJson.events);
+        if (evtJson?.events) {
+          setEvents(evtJson.events);
+          onEventsChange?.(evtJson.events);
+        }
       }
       if (regRes.ok) {
         const regJson = await regRes.json();
@@ -284,8 +313,8 @@ export default function EventCmsPortal({
     await logout();
     setWorkspaceUser(null);
     setNeedsAuth(true);
-    setSheetMeta(null);
-    setSheetPreviewRows([]);
+    onSheetMetaChange(null);
+    onSheetPreviewRowsChange([]);
     onToast('success', 'Disconnected Google Workspace session.');
   };
 
@@ -312,12 +341,12 @@ export default function EventCmsPortal({
     setIsLoadingSheet(true);
     try {
       const meta = await getSpreadsheetMetadata(token, sheetInput);
-      setSheetMeta(meta);
+      onSheetMetaChange(meta);
       const firstTab = meta.sheets[0]?.title || '';
-      setSelectedTabTitle(firstTab);
+      onSelectedTabTitleChange(firstTab);
       if (firstTab) {
         const rows = await readSheetRows(token, meta.spreadsheetId, firstTab);
-        setSheetPreviewRows(rows);
+        onSheetPreviewRowsChange(rows);
       }
       onToast('success', `Loaded spreadsheet "${meta.title}"`);
     } catch (err: unknown) {
@@ -329,14 +358,14 @@ export default function EventCmsPortal({
   };
 
   const handleTabChange = async (tabTitle: string) => {
-    setSelectedTabTitle(tabTitle);
+    onSelectedTabTitleChange(tabTitle);
     if (!sheetMeta) return;
     const token = await ensureWorkspaceToken();
     if (!token) return;
     setIsLoadingSheet(true);
     try {
       const rows = await readSheetRows(token, sheetMeta.spreadsheetId, tabTitle);
-      setSheetPreviewRows(rows);
+      onSheetPreviewRowsChange(rows);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to read tab';
       onToast('error', msg);
@@ -349,22 +378,163 @@ export default function EventCmsPortal({
     const token = await ensureWorkspaceToken();
     if (!token) return;
 
+    const activeEvt = selectActiveHeroEvent(events);
+    const sheetTitle = activeEvt ? `${activeEvt.name} Registrations` : 'TechFest 2025 Registrations';
+
     setConfirmAction({
       title: 'Create New Google Spreadsheet?',
-      description:
-        'This will create a new Google Sheet titled "TechFest 2025 Registrations" in your Google Drive with registration header columns.',
+      description: `This will create a new Google Sheet titled "${sheetTitle}" in your Google Drive with registration header columns.`,
       confirmLabel: 'Create Spreadsheet',
       onConfirm: async () => {
-        const meta = await createRegistrationSpreadsheet(token, 'TechFest 2025 Registrations');
-        setSheetMeta(meta);
-        setSheetInput(meta.spreadsheetId);
+        const meta = await createRegistrationSpreadsheet(token, sheetTitle);
+        onSheetMetaChange(meta);
+        onSheetInputChange(meta.spreadsheetId);
         const firstTab = meta.sheets[0]?.title || 'Registrations';
-        setSelectedTabTitle(firstTab);
+        onSelectedTabTitleChange(firstTab);
         const rows = await readSheetRows(token, meta.spreadsheetId, firstTab);
-        setSheetPreviewRows(rows);
+        onSheetPreviewRowsChange(rows);
         onToast('success', `Created Google Sheet "${meta.title}"`);
       },
     });
+  };
+
+  const runConnectionDiagnostics = async () => {
+    setIsRunningDiagnostics(true);
+    const checks: Array<{ label: string; ok: boolean; detail: string }> = [];
+
+    try {
+      const pubRes = await fetch('/api/public/events');
+      checks.push({
+        label: 'Public Events API (/api/public/events)',
+        ok: pubRes.ok,
+        detail: pubRes.ok ? `Healthy (HTTP ${pubRes.status})` : `Failed (HTTP ${pubRes.status})`,
+      });
+    } catch {
+      checks.push({
+        label: 'Public Events API (/api/public/events)',
+        ok: false,
+        detail: 'Network error reaching endpoint',
+      });
+    }
+
+    try {
+      const webhookRes = await fetch('/api/webhook/event-register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      // An empty payload should trigger HTTP 400 validation error path
+      const webhookJson = await webhookRes.json().catch(() => null);
+      const ok = webhookRes.status === 400 && webhookJson?.status === 'error';
+      checks.push({
+        label: 'Registration Webhook (/api/webhook/event-register)',
+        ok,
+        detail: ok
+          ? 'Listening & validation path verified (HTTP 400 on invalid probe)'
+          : `Unexpected response (HTTP ${webhookRes.status})`,
+      });
+    } catch {
+      checks.push({
+        label: 'Registration Webhook (/api/webhook/event-register)',
+        ok: false,
+        detail: 'Network error probing webhook',
+      });
+    }
+
+    const token = await getAccessToken();
+    checks.push({
+      label: 'Google Workspace OAuth (Sheets + Gmail)',
+      ok: Boolean(token),
+      detail: token
+        ? `Authenticated as ${workspaceUser?.email || 'Google user'}`
+        : 'Not connected — click "Sign in with Google" above to attach Sheets & send Gmail',
+    });
+
+    if (token && sheetMeta) {
+      try {
+        const meta = await getSpreadsheetMetadata(token, sheetMeta.spreadsheetId);
+        checks.push({
+          label: 'Attached Google Spreadsheet',
+          ok: true,
+          detail: `Verified read access to "${meta.title}" (tab: ${selectedTabTitle || meta.sheets[0]?.title || 'Sheet1'})`,
+        });
+      } catch (err: unknown) {
+        checks.push({
+          label: 'Attached Google Spreadsheet',
+          ok: false,
+          detail: err instanceof Error ? err.message : 'Unable to read spreadsheet',
+        });
+      }
+    } else {
+      checks.push({
+        label: 'Attached Google Spreadsheet',
+        ok: false,
+        detail: 'No Google Sheet attached yet — paste a Sheet URL/ID or click "Create New Sheet".',
+      });
+    }
+
+    setDiagnosticResults(checks);
+    setIsRunningDiagnostics(false);
+  };
+
+  const handleTestCredentialConnection = async () => {
+    setIsTestingCred(true);
+    try {
+      const payloadConfig =
+        credTab === 'n8n'
+          ? credentials.n8n
+          : credTab === 'smtp'
+          ? credentials.smtp
+          : credTab === 'sheets'
+          ? credentials.sheets
+          : credentials.slack;
+
+      const res = await fetch('/api/admin/verify-connection', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ type: credTab, config: payloadConfig }),
+      });
+
+      if (res.status === 401) {
+        onSessionExpired();
+        return;
+      }
+
+      const json = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !json?.ok) {
+        const errMsg = json?.error || `Verification failed (HTTP ${res.status})`;
+        setCredTestStatus((p) => ({
+          ...p,
+          [credTab]: { ok: false, text: errMsg },
+        }));
+        onToast('error', errMsg);
+        return;
+      }
+
+      const okMsg = json.message || 'Connection verified.';
+      setCredTestStatus((p) => ({
+        ...p,
+        [credTab]: { ok: true, text: okMsg },
+      }));
+      onToast('success', `${credTab.toUpperCase()} connection verified`);
+    } catch {
+      const errMsg = 'Network error running connection test.';
+      setCredTestStatus((p) => ({
+        ...p,
+        [credTab]: { ok: false, text: errMsg },
+      }));
+      onToast('error', errMsg);
+    } finally {
+      setIsTestingCred(false);
+    }
   };
 
   const requestSyncToSheets = async (targets: StoredRegistration[]) => {
@@ -404,7 +574,7 @@ export default function EventCmsPortal({
           }
         }
         const rows = await readSheetRows(token, sheetMeta.spreadsheetId, selectedTabTitle);
-        setSheetPreviewRows(rows);
+        onSheetPreviewRowsChange(rows);
         onToast('success', `Appended ${targets.length} row(s) to "${sheetMeta.title}"`);
       },
     });
@@ -414,17 +584,26 @@ export default function EventCmsPortal({
     const token = await ensureWorkspaceToken();
     if (!token) return;
 
+    const activeEvt = selectActiveHeroEvent(events);
+    const eventDetails = activeEvt
+      ? {
+          name: activeEvt.name,
+          dateRange: formatEventDateRange(activeEvt.startDate, activeEvt.endDate),
+        }
+      : undefined;
+    const emailSubject = `Confirmation: ${eventDetails?.name || 'TechFest 2025 — Annual Technology Summit'}`;
+
     setConfirmAction({
       title: 'Send Confirmation Email via Gmail?',
-      description: `This will send an official TechFest 2025 confirmation email from your connected Gmail account (${workspaceUser?.email || 'me'}) to ${reg.email}.`,
+      description: `This will send an official confirmation email from your connected Gmail account (${workspaceUser?.email || 'me'}) to ${reg.email}.`,
       items: [
         `Recipient: ${reg.name} <${reg.email}>`,
-        'Subject: Confirmation: TechFest 2025 — Annual Technology Summit',
+        `Subject: ${emailSubject}`,
         `Tracks: ${reg.events.join(', ')}`,
       ],
       confirmLabel: 'Send Email',
       onConfirm: async () => {
-        await sendConfirmationEmailViaGmail(token, reg);
+        await sendConfirmationEmailViaGmail(token, reg, eventDetails);
         const updated: StoredRegistration = { ...reg, emailSent: true };
         setRegistrations((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item))
@@ -489,7 +668,11 @@ export default function EventCmsPortal({
       }
       if (!res.ok) throw new Error('Failed to create event');
       const data = await res.json();
-      setEvents((prev) => [data.event, ...prev]);
+      setEvents((prev) => {
+        const next = [data.event, ...prev];
+        onEventsChange?.(next);
+        return next;
+      });
       setEvtName('');
       setActiveSection('events');
       onToast('success', `Created event "${data.event.name}"`);
@@ -513,14 +696,44 @@ export default function EventCmsPortal({
         return;
       }
       if (!res.ok) throw new Error('Expire failed');
-      setEvents((prev) =>
-        prev.map((evt) =>
+      setEvents((prev) => {
+        const next = prev.map((evt) =>
           evt.id === eventId ? { ...evt, manuallyExpired: true } : evt
-        )
-      );
+        );
+        onEventsChange?.(next);
+        return next;
+      });
       onToast('success', 'Event marked as Expired');
     } catch {
       onToast('error', 'Failed to expire event');
+    }
+  };
+
+  const handleDeleteEvent = async (eventId: string) => {
+    setIsDeletingEvent(true);
+    try {
+      const res = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      if (!res.ok) throw new Error('Delete failed');
+      setEvents((prev) => {
+        const next = prev.filter((evt) => evt.id !== eventId);
+        onEventsChange?.(next);
+        return next;
+      });
+      setConfirmDeleteEventId(null);
+      onToast('success', 'Event deleted');
+    } catch {
+      onToast('error', 'Failed to delete event');
+    } finally {
+      setIsDeletingEvent(false);
     }
   };
 
@@ -634,7 +847,7 @@ export default function EventCmsPortal({
   };
 
   const emailsSentCount = registrations.filter((r) => r.emailSent).length;
-  const activeEventsCount = events.filter((e) => !e.manuallyExpired).length;
+  const activeEventsCount = events.filter((e) => !isEventExpired(e)).length;
 
   const navItems: Array<{ id: CmsSection; label: string; Icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
@@ -646,13 +859,16 @@ export default function EventCmsPortal({
     { id: 'admins', label: 'Manage Admins', Icon: UserPlus },
   ];
 
-  const getEventStatus = (evt: EventRecord): { label: string; badgeClass: string; pct: number } => {
+  const getEventStatus = (
+    evt: EventRecord
+  ): { label: string; badgeClass: string; pct: number; expired: boolean } => {
     const pct = Math.min(100, Math.round((evt.registeredCount / evt.maxAttendees) * 100));
-    if (evt.manuallyExpired) {
+    if (isEventExpired(evt)) {
       return {
         label: 'Expired',
         badgeClass: 'bg-red-50 text-red-700 border-red-200',
-        pct: 100,
+        pct: evt.manuallyExpired ? 100 : pct,
+        expired: true,
       };
     }
     if (pct >= 85) {
@@ -660,12 +876,14 @@ export default function EventCmsPortal({
         label: 'Expiring Soon',
         badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
         pct,
+        expired: false,
       };
     }
     return {
       label: 'Active',
       badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
       pct,
+      expired: false,
     };
   };
 
@@ -942,67 +1160,108 @@ export default function EventCmsPortal({
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      <th className="py-3 pr-4">Event</th>
-                      <th className="py-3 px-4">Dates</th>
-                      <th className="py-3 px-4">Capacity Progress</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 pl-4 text-right">Action</th>
+                      <th className="py-3 pr-3">Event</th>
+                      <th className="py-3 px-3">Dates</th>
+                      <th className="py-3 px-3">Capacity</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 pl-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {events.map((evt) => {
-                      const status = getEventStatus(evt);
-                      return (
-                        <tr key={evt.id}>
-                          <td className="py-4 pr-4">
-                            <p className="font-semibold text-slate-900">{evt.name}</p>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              Reg window: {evt.regOpenDate} → {evt.regCloseDate}
-                            </p>
-                          </td>
-                          <td className="py-4 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                            {evt.startDate} to {evt.endDate}
-                          </td>
-                          <td className="py-4 px-4 min-w-[180px]">
-                            <div className="flex items-center justify-between text-xs mb-1 tabular-nums">
-                              <span className="font-semibold text-slate-700">
-                                {evt.registeredCount} / {evt.maxAttendees}
+                    {events.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-sm text-slate-500">
+                          No events configured. Click &ldquo;New Event&rdquo; to create one.
+                        </td>
+                      </tr>
+                    ) : (
+                      events.map((evt) => {
+                        const status = getEventStatus(evt);
+                        const isConfirmingDelete = confirmDeleteEventId === evt.id;
+                        return (
+                          <tr key={evt.id}>
+                            <td className="py-4 pr-3">
+                              <p className="font-semibold text-slate-900">{evt.name}</p>
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                Reg window: {evt.regOpenDate} → {evt.regCloseDate}
+                              </p>
+                            </td>
+                            <td className="py-4 px-3 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                              {evt.startDate} to {evt.endDate}
+                            </td>
+                            <td className="py-4 px-3 min-w-[140px]">
+                              <div className="flex items-center justify-between text-xs mb-1 tabular-nums">
+                                <span className="font-semibold text-slate-700">
+                                  {evt.registeredCount} / {evt.maxAttendees}
+                                </span>
+                                <span className="text-slate-500">{status.pct}%</span>
+                              </div>
+                              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    status.expired
+                                      ? 'bg-red-500'
+                                      : status.pct >= 85
+                                      ? 'bg-amber-500'
+                                      : 'bg-indigo-600'
+                                  }`}
+                                  style={{ width: `${status.pct}%` }}
+                                />
+                              </div>
+                            </td>
+                            <td className="py-4 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold border ${status.badgeClass}`}
+                              >
+                                {status.label}
                               </span>
-                              <span className="text-slate-500">{status.pct}%</span>
-                            </div>
-                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${
-                                  evt.manuallyExpired
-                                    ? 'bg-red-500'
-                                    : status.pct >= 85
-                                    ? 'bg-amber-500'
-                                    : 'bg-indigo-600'
-                                }`}
-                                style={{ width: `${status.pct}%` }}
-                              />
-                            </div>
-                          </td>
-                          <td className="py-4 px-4">
-                            <span
-                              className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold border ${status.badgeClass}`}
-                            >
-                              {status.label}
-                            </span>
-                          </td>
-                          <td className="py-4 pl-4 text-right">
-                            <button
-                              type="button"
-                              disabled={evt.manuallyExpired}
-                              onClick={() => handleManualExpire(evt.id)}
-                              className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                            >
-                              {evt.manuallyExpired ? 'Expired' : 'Expire Now'}
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                            </td>
+                            <td className="py-4 pl-3 text-right whitespace-nowrap">
+                              {isConfirmingDelete ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isDeletingEvent}
+                                    onClick={() => handleDeleteEvent(evt.id)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isDeletingEvent ? 'Deleting...' : 'Confirm'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isDeletingEvent}
+                                    onClick={() => setConfirmDeleteEventId(null)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={status.expired}
+                                    onClick={() => handleManualExpire(evt.id)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                  >
+                                    {status.expired ? 'Expired' : 'Expire Now'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteEventId(evt.id)}
+                                    aria-label={`Delete ${evt.name}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1229,7 +1488,7 @@ export default function EventCmsPortal({
                           type="text"
                           placeholder="Paste Google Sheets URL or Spreadsheet ID..."
                           value={sheetInput}
-                          onChange={(e) => setSheetInput(e.target.value)}
+                          onChange={(e) => onSheetInputChange(e.target.value)}
                           className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
                         />
                       </div>
@@ -1311,6 +1570,57 @@ export default function EventCmsPortal({
                       </div>
                     )}
                   </div>
+
+                  {/* Live Connection Health Diagnostics */}
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                          Live Connection Verification (Webhook, Google Workspace &amp; Spreadsheet)
+                        </h4>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Test live API reachability, Google OAuth token status, and attached Sheet read access.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={runConnectionDiagnostics}
+                        disabled={isRunningDiagnostics}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-60 shrink-0"
+                      >
+                        {isRunningDiagnostics && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        )}
+                        <span>{isRunningDiagnostics ? 'Checking...' : 'Run Connection Check'}</span>
+                      </button>
+                    </div>
+
+                    {diagnosticResults.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        {diagnosticResults.map((item) => (
+                          <div
+                            key={item.label}
+                            className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
+                              item.ok
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : 'bg-amber-50 border-amber-200 text-amber-900'
+                            }`}
+                          >
+                            {item.ok ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                            ) : (
+                              <XCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            )}
+                            <div>
+                              <p className="font-semibold">{item.label}</p>
+                              <p className="opacity-90 mt-0.5">{item.detail}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Deployment & Credential Setup Guide for Vercel */}
                   <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-2.5">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-800">
@@ -1618,7 +1928,7 @@ export default function EventCmsPortal({
                       onClick={() => {
                         setCredTestStatus((p) => ({
                           ...p,
-                          [credTab]: 'Saved in session configuration.',
+                          [credTab]: { ok: true, text: 'Saved in current admin session.' },
                         }));
                         onToast('success', `${credTab.toUpperCase()} credentials saved`);
                       }}
@@ -1628,16 +1938,12 @@ export default function EventCmsPortal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setCredTestStatus((p) => ({
-                          ...p,
-                          [credTab]: 'Connection verified (format & endpoint valid).',
-                        }));
-                        onToast('success', `${credTab.toUpperCase()} test passed`);
-                      }}
-                      className="px-4 py-2 rounded-lg border border-indigo-600 text-indigo-600 hover:bg-indigo-50 text-xs font-semibold cursor-pointer"
+                      disabled={isTestingCred}
+                      onClick={handleTestCredentialConnection}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-indigo-600 text-indigo-600 hover:bg-indigo-50 text-xs font-semibold cursor-pointer disabled:opacity-60"
                     >
-                      Test Connection
+                      {isTestingCred && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{isTestingCred ? 'Testing...' : 'Test Connection'}</span>
                     </button>
                     <button
                       type="button"
@@ -1653,7 +1959,10 @@ export default function EventCmsPortal({
                               ? { serviceAccountEmail: '', privateKey: '', spreadsheetId: '' }
                               : { botToken: '', channelId: '' },
                         }));
-                        setCredTestStatus((p) => ({ ...p, [credTab]: 'Cleared.' }));
+                        setCredTestStatus((p) => ({
+                          ...p,
+                          [credTab]: { ok: true, text: 'Cleared.' },
+                        }));
                       }}
                       className="inline-flex items-center gap-1 px-4 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
                     >
@@ -1661,8 +1970,12 @@ export default function EventCmsPortal({
                       <span>Clear</span>
                     </button>
                     {credTestStatus[credTab] && (
-                      <span className="text-xs font-medium text-emerald-700">
-                        {credTestStatus[credTab]}
+                      <span
+                        className={`text-xs font-medium ${
+                          credTestStatus[credTab].ok ? 'text-emerald-700' : 'text-red-600'
+                        }`}
+                      >
+                        {credTestStatus[credTab].text}
                       </span>
                     )}
                   </div>
