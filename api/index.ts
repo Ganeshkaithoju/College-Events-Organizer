@@ -87,8 +87,13 @@ const savedCredentials: {
   sheets: { serviceAccountEmail: string; privateKey: string; spreadsheetId: string };
 } = {
   n8n: {
-    instanceUrl: (process.env.N8N_WEBHOOK_URL || process.env.VITE_N8N_WEBHOOK_URL || '').trim(),
-    apiKey: (process.env.N8N_API_KEY || '').trim(),
+    instanceUrl: (
+      process.env.N8N_WEBHOOK_URL ||
+      process.env.N8N_MCP_URL ||
+      process.env.VITE_N8N_WEBHOOK_URL ||
+      ''
+    ).trim(),
+    apiKey: (process.env.N8N_MCP_TOKEN || process.env.N8N_API_KEY || '').trim(),
     webhookPath: '/api/webhook/event-register',
   },
   slack: {
@@ -101,6 +106,220 @@ const savedCredentials: {
     spreadsheetId: '',
   },
 };
+
+interface McpToolDefinition {
+  name: string;
+  description?: string;
+  inputSchema?: {
+    properties?: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+function parseMcpJsonRpcResponse(rawText: string): Record<string, unknown> | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{')) {
+    try {
+      return JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  // Handle text/event-stream SSE responses (`data: {...}`)
+  const lines = trimmed.split(/\r?\n/);
+  let lastParsed: Record<string, unknown> | null = null;
+  for (const line of lines) {
+    if (line.startsWith('data:')) {
+      const payload = line.slice(5).trim();
+      if (payload && payload !== '[DONE]') {
+        try {
+          lastParsed = JSON.parse(payload) as Record<string, unknown>;
+        } catch {
+          // Continue scanning SSE events
+        }
+      }
+    }
+  }
+  return lastParsed;
+}
+
+async function postMcpRpc(
+  mcpUrl: string,
+  bearerToken: string,
+  sessionId: string | null,
+  body: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  status: number;
+  sessionId: string | null;
+  json: Record<string, unknown> | null;
+  rawText: string;
+}> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+  };
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+  if (sessionId) {
+    headers['mcp-session-id'] = sessionId;
+  }
+  const res = await fetch(mcpUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(8000),
+  });
+  const nextSessionId = res.headers.get('mcp-session-id') || sessionId;
+  const rawText = await res.text().catch(() => '');
+  const json = parseMcpJsonRpcResponse(rawText);
+  return { ok: res.ok, status: res.status, sessionId: nextSessionId, json, rawText };
+}
+
+async function listN8nMcpTools(
+  mcpUrl: string,
+  bearerToken: string
+): Promise<{ ok: boolean; status: number; sessionId: string | null; tools: McpToolDefinition[]; error?: string }> {
+  const initRes = await postMcpRpc(mcpUrl, bearerToken, null, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'college-events-organizer', version: '1.0.0' },
+    },
+  });
+
+  if (!initRes.ok) {
+    const rpcErr = (initRes.json?.error as { message?: string } | undefined)?.message;
+    return {
+      ok: false,
+      status: initRes.status,
+      sessionId: initRes.sessionId,
+      tools: [],
+      error: rpcErr || `n8n MCP initialize failed with HTTP ${initRes.status}`,
+    };
+  }
+
+  // Best-effort initialized notification
+  await postMcpRpc(mcpUrl, bearerToken, initRes.sessionId, {
+    jsonrpc: '2.0',
+    method: 'notifications/initialized',
+    params: {},
+  }).catch(() => null);
+
+  const listRes = await postMcpRpc(mcpUrl, bearerToken, initRes.sessionId, {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/list',
+    params: {},
+  });
+
+  if (!listRes.ok || listRes.json?.error) {
+    const rpcErr = (listRes.json?.error as { message?: string } | undefined)?.message;
+    return {
+      ok: false,
+      status: listRes.status,
+      sessionId: listRes.sessionId,
+      tools: [],
+      error: rpcErr || `n8n MCP tools/list failed with HTTP ${listRes.status}`,
+    };
+  }
+
+  const result = (listRes.json?.result || {}) as { tools?: McpToolDefinition[] };
+  return {
+    ok: true,
+    status: listRes.status,
+    sessionId: listRes.sessionId,
+    tools: Array.isArray(result.tools) ? result.tools : [],
+  };
+}
+
+function buildMcpToolArguments(
+  tool: McpToolDefinition,
+  registration: ServerRegistration
+): Record<string, unknown> {
+  const props = tool.inputSchema?.properties;
+  if (!props || Object.keys(props).length === 0) {
+    return { ...registration };
+  }
+
+  const args: Record<string, unknown> = { ...registration };
+  const summaryText = JSON.stringify({
+    action: 'send_confirmation_email',
+    registrationId: registration.id,
+    eventId: registration.eventId,
+    eventName: registration.eventName,
+    name: registration.name,
+    email: registration.email,
+    phone: registration.phone,
+    college: registration.college,
+    year: registration.year,
+    department: registration.department,
+    events: registration.events,
+    tshirt: registration.tshirt,
+    dietary: registration.dietary,
+    timestamp: registration.timestamp,
+  });
+
+  for (const key of ['input', 'chatInput', 'query', 'message', 'prompt', 'body', 'payload']) {
+    if (key in props) {
+      args[key] = summaryText;
+    }
+  }
+  return args;
+}
+
+async function triggerN8nMcpEmail(
+  mcpUrl: string,
+  bearerToken: string,
+  registration: ServerRegistration
+): Promise<{ attempted: boolean; ok: boolean; status?: number; toolName?: string; error?: string }> {
+  const listed = await listN8nMcpTools(mcpUrl, bearerToken);
+  if (!listed.ok) {
+    return { attempted: true, ok: false, status: listed.status, error: listed.error };
+  }
+  if (listed.tools.length === 0) {
+    return {
+      attempted: true,
+      ok: false,
+      status: listed.status,
+      error: 'n8n MCP server returned 0 available tools.',
+    };
+  }
+
+  const preferredTool =
+    listed.tools.find((t) =>
+      /email|mail|register|registration|confirm|event|send/i.test(
+        `${t.name} ${t.description || ''}`
+      )
+    ) || listed.tools[0];
+
+  const callRes = await postMcpRpc(mcpUrl, bearerToken, listed.sessionId, {
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: {
+      name: preferredTool.name,
+      arguments: buildMcpToolArguments(preferredTool, registration),
+    },
+  });
+
+  const resultObj = (callRes.json?.result || {}) as { isError?: boolean };
+  const rpcErr = (callRes.json?.error as { message?: string } | undefined)?.message;
+  const ok = callRes.ok && !rpcErr && !resultObj.isError;
+
+  return {
+    attempted: true,
+    ok,
+    status: callRes.status,
+    toolName: preferredTool.name,
+    ...(ok ? {} : { error: rpcErr || `MCP tool "${preferredTool.name}" returned an error` }),
+  };
+}
 
 const addedAdmins: ServerAdminRecord[] = [];
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -840,30 +1059,46 @@ export function createApiApp(): express.Express {
       sheetSynced: false,
     };
 
-    let webhookForward: { attempted: boolean; ok: boolean; status?: number; error?: string } | undefined;
+    let webhookForward:
+      | { attempted: boolean; ok: boolean; status?: number; toolName?: string; error?: string }
+      | undefined;
     const externalN8nUrl = savedCredentials.n8n.instanceUrl.trim();
+    const n8nToken = savedCredentials.n8n.apiKey.trim();
     if (
       externalN8nUrl &&
       !externalN8nUrl.includes('college-events-organizer.vercel.app') &&
-      !externalN8nUrl.includes('your-n8n-instance.com') &&
-      !externalN8nUrl.includes('/mcp-server/')
+      !externalN8nUrl.includes('your-n8n-instance.com')
     ) {
       try {
         const parsedExternal = new URL(externalN8nUrl);
         if (['http:', 'https:'].includes(parsedExternal.protocol)) {
-          const fwdRes = await fetch(externalN8nUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newRecord),
-            signal: AbortSignal.timeout(4000),
-          });
-          webhookForward = { attempted: true, ok: fwdRes.ok, status: fwdRes.status };
+          if (parsedExternal.pathname.includes('/mcp-server/')) {
+            webhookForward = await triggerN8nMcpEmail(externalN8nUrl, n8nToken, newRecord);
+            if (webhookForward.ok) {
+              newRecord.emailSent = true;
+            }
+          } else {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (n8nToken) {
+              headers.Authorization = `Bearer ${n8nToken}`;
+            }
+            const fwdRes = await fetch(externalN8nUrl, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(newRecord),
+              signal: AbortSignal.timeout(6000),
+            });
+            webhookForward = { attempted: true, ok: fwdRes.ok, status: fwdRes.status };
+            if (fwdRes.ok) {
+              newRecord.emailSent = true;
+            }
+          }
         }
       } catch (err: unknown) {
         webhookForward = {
           attempted: true,
           ok: false,
-          error: err instanceof Error ? err.message : 'External webhook unreachable',
+          error: err instanceof Error ? err.message : 'External n8n endpoint unreachable',
         };
       }
     }
@@ -1188,11 +1423,41 @@ export function createApiApp(): express.Express {
       }
 
       if (parsedUrl.pathname.includes('/mcp-server/')) {
-        res.json({
-          ok: false,
-          error:
-            'The URL ends with /mcp-server/http, which is an n8n MCP Server endpoint rather than an n8n REST API or Webhook URL. Use your n8n base URL (e.g. https://college-events.app.n8n.cloud) with an API Key, or a /webhook/... trigger URL.',
-        });
+        if (!apiKey) {
+          res.json({
+            ok: false,
+            error: 'n8n MCP Bearer Access Token is required in the API Key / Access Token field.',
+          });
+          return;
+        }
+        try {
+          const listed = await listN8nMcpTools(instanceUrl, apiKey);
+          if (!listed.ok) {
+            res.json({
+              ok: false,
+              error: listed.error || `n8n MCP server returned HTTP ${listed.status}.`,
+            });
+            return;
+          }
+          savedCredentials.n8n = {
+            instanceUrl,
+            apiKey,
+            webhookPath: webhookPath || savedCredentials.n8n.webhookPath,
+          };
+          const toolNames = listed.tools.map((t) => t.name).join(', ') || 'none';
+          res.json({
+            ok: true,
+            message: `Connected to n8n MCP server (${listed.tools.length} tool(s): ${toolNames}).`,
+          });
+        } catch (err: unknown) {
+          res.json({
+            ok: false,
+            error:
+              err instanceof Error
+                ? `Unable to reach n8n MCP server: ${err.message}`
+                : 'Unable to reach n8n MCP server.',
+          });
+        }
         return;
       }
 

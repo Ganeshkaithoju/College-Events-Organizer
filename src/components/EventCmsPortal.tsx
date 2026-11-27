@@ -2287,10 +2287,11 @@ export default function EventCmsPortal({
                     <>
                       <div>
                         <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                          n8n Instance URL
+                          n8n Instance / MCP / Webhook URL
                         </label>
                         <input
                           type="url"
+                          placeholder="https://college-events.app.n8n.cloud/mcp-server/http"
                           value={credentials.n8n.instanceUrl}
                           onChange={(e) =>
                             setCredentials((p) => ({
@@ -2303,12 +2304,12 @@ export default function EventCmsPortal({
                       </div>
                       <div>
                         <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                          n8n API Key
+                          n8n Access Token / API Key
                         </label>
                         <div className="relative">
                           <input
                             type={showSecrets.n8n ? 'text' : 'password'}
-                            placeholder="n8n_api_..."
+                            placeholder="Bearer access token or n8n_api_..."
                             value={credentials.n8n.apiKey}
                             onChange={(e) =>
                               setCredentials((p) => ({
