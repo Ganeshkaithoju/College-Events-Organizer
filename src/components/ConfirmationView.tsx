@@ -14,13 +14,13 @@ export default function ConfirmationView({
     action: 'TEMPLATE',
     text: 'TechFest 2025 — Annual Technology Summit',
     dates: '20251115T090000/20251117T210000',
-    details: `Registered attendee: ${registration.name}. Selected tracks: ${registration.events.join(', ')}.`,
+    details: `Registered attendee: ${registration.name}. Selected tracks: ${registration.events.join(', ')}. Event portal: https://college-events-organizer.vercel.app/`,
     location: 'Main Auditorium, Block A',
   });
   const googleCalendarUrl = `https://calendar.google.com/calendar/render?${calendarParams.toString()}`;
 
   const whatsappText = encodeURIComponent(
-    `I just registered for TechFest 2025 — Annual Technology Summit (Nov 15–17, Main Auditorium, Block A)! Join me for ${registration.events.join(', ')}.`
+    `I just registered for TechFest 2025 — Annual Technology Summit (Nov 15–17, Main Auditorium, Block A)! Join me for ${registration.events.join(', ')}: https://college-events-organizer.vercel.app/`
   );
   const whatsappUrl = `https://wa.me/?text=${whatsappText}`;
 

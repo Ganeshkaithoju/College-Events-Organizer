@@ -181,13 +181,29 @@ export default function RegistrationForm({
     setIsSubmitting(true);
 
     try {
-      const configuredWebhook = import.meta.env.VITE_N8N_WEBHOOK_URL as string | undefined;
-      const useExternalWebhook =
+      const configuredWebhook = (
+        import.meta.env.VITE_N8N_WEBHOOK_URL as string | undefined
+      )?.trim();
+      const deployedOrigin = 'https://college-events-organizer.vercel.app';
+      const isPlaceholder =
+        !configuredWebhook || configuredWebhook.includes('your-n8n-instance.com');
+      const isDeployedApiWebhook =
         Boolean(configuredWebhook) &&
-        !configuredWebhook!.includes('your-n8n-instance.com');
-      const targetUrl = useExternalWebhook
-        ? configuredWebhook!
-        : '/api/webhook/event-register';
+        configuredWebhook!.startsWith(deployedOrigin) &&
+        configuredWebhook!.includes('/api/webhook/');
+
+      let targetUrl = '/api/webhook/event-register';
+      if (!isPlaceholder) {
+        if (
+          isDeployedApiWebhook &&
+          typeof window !== 'undefined' &&
+          window.location.origin !== deployedOrigin
+        ) {
+          targetUrl = new URL(configuredWebhook!).pathname;
+        } else {
+          targetUrl = configuredWebhook!;
+        }
+      }
 
       const response = await fetch(targetUrl, {
         method: 'POST',

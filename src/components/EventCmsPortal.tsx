@@ -159,9 +159,11 @@ export default function EventCmsPortal({
   const [evtRegOpen, setEvtRegOpen] = useState('2026-11-01');
   const [evtRegClose, setEvtRegClose] = useState('2026-11-29');
   const [evtMaxAttendees, setEvtMaxAttendees] = useState('300');
-  const [evtUrl, setEvtUrl] = useState('https://techfest.campus.edu/register');
+  const [evtUrl, setEvtUrl] = useState(
+    'https://college-events-organizer.vercel.app/#registration-section'
+  );
   const [evtWebhook, setEvtWebhook] = useState(
-    'https://your-n8n-instance.com/webhook/event-register'
+    'https://college-events-organizer.vercel.app/api/webhook/event-register'
   );
   const [evtAutoExpire, setEvtAutoExpire] = useState(true);
   const [isCreatingEvent, setIsCreatingEvent] = useState(false);
@@ -172,15 +174,15 @@ export default function EventCmsPortal({
   const [credentials, setCredentials] = useState<ServiceCredentials>({
     n8n: {
       apiKey: '',
-      instanceUrl: 'https://your-n8n-instance.com',
-      webhookPath: '/webhook/event-register',
+      instanceUrl: 'https://college-events-organizer.vercel.app',
+      webhookPath: '/api/webhook/event-register',
     },
     smtp: {
       host: 'smtp.gmail.com',
       port: '587',
       username: '',
       password: '',
-      fromEmail: 'events@techfest.campus.edu',
+      fromEmail: 'events@college-events-organizer.vercel.app',
     },
     sheets: {
       serviceAccountEmail: '',
@@ -815,8 +817,8 @@ export default function EventCmsPortal({
                     <Activity className="w-5 h-5" aria-hidden="true" />
                     <span>Listening</span>
                   </p>
-                  <p className="mt-1 text-xs text-slate-500 truncate">
-                    /api/webhook/event-register
+                  <p className="mt-1 text-xs text-slate-500 truncate" title="https://college-events-organizer.vercel.app/api/webhook/event-register">
+                    college-events-organizer.vercel.app/api/webhook/event-register
                   </p>
                 </div>
               </div>
@@ -1309,6 +1311,53 @@ export default function EventCmsPortal({
                       </div>
                     )}
                   </div>
+                  {/* Deployment & Credential Setup Guide for Vercel */}
+                  <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-2.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-800">
+                      Deployed Domain &amp; Credentials Checklist (college-events-organizer.vercel.app)
+                    </h4>
+                    <ol className="text-xs text-slate-700 space-y-1.5 list-decimal list-inside leading-relaxed">
+                      <li>
+                        <span className="font-semibold">Firebase Authorized Domains:</span> Add{' '}
+                        <code className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">
+                          college-events-organizer.vercel.app
+                        </code>{' '}
+                        in Firebase Console → Authentication → Settings → Authorized domains.
+                      </li>
+                      <li>
+                        <span className="font-semibold">Google OAuth JavaScript Origin:</span> Add{' '}
+                        <code className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">
+                          https://college-events-organizer.vercel.app
+                        </code>{' '}
+                        under Google Cloud Console → Credentials → OAuth 2.0 Client IDs.
+                      </li>
+                      <li>
+                        <span className="font-semibold">Production Webhook URL:</span>{' '}
+                        <code className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">
+                          https://college-events-organizer.vercel.app/api/webhook/event-register
+                        </code>
+                      </li>
+                      <li>
+                        <span className="font-semibold">Vercel Environment Variables:</span> Set{' '}
+                        <code className="px-1 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">
+                          VITE_N8N_WEBHOOK_URL
+                        </code>
+                        ,{' '}
+                        <code className="px-1 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">
+                          ADMIN_PASSCODE
+                        </code>
+                        ,{' '}
+                        <code className="px-1 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">
+                          ADMIN_EMAILS
+                        </code>
+                        , and{' '}
+                        <code className="px-1 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">
+                          SESSION_SECRET
+                        </code>
+                        .
+                      </li>
+                    </ol>
+                  </div>
                 </div>
               )}
 
@@ -1629,7 +1678,7 @@ export default function EventCmsPortal({
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">Webhook Monitor</h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Test POST /api/webhook/event-register with presets or custom JSON payloads.
+                    Test POST https://college-events-organizer.vercel.app/api/webhook/event-register with presets or custom JSON payloads.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">

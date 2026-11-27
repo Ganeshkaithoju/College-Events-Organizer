@@ -215,8 +215,8 @@ const events: ServerEventRecord[] = [
     regCloseDate: '2025-11-14',
     maxAttendees: 500,
     registeredCount: 342,
-    registrationUrl: 'https://techfest.campus.edu/register',
-    webhookUrl: 'https://your-n8n-instance.com/webhook/event-register',
+    registrationUrl: 'https://college-events-organizer.vercel.app/#registration-section',
+    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/event-register',
     autoExpire: true,
     manuallyExpired: false,
   },
@@ -229,8 +229,8 @@ const events: ServerEventRecord[] = [
     regCloseDate: '2026-12-08',
     maxAttendees: 200,
     registeredCount: 148,
-    registrationUrl: 'https://techfest.campus.edu/ai-sprint',
-    webhookUrl: 'https://your-n8n-instance.com/webhook/ai-sprint-register',
+    registrationUrl: 'https://college-events-organizer.vercel.app/#ai-sprint',
+    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/ai-sprint-register',
     autoExpire: true,
     manuallyExpired: false,
   },
@@ -243,8 +243,8 @@ const events: ServerEventRecord[] = [
     regCloseDate: '2025-08-15',
     maxAttendees: 120,
     registeredCount: 120,
-    registrationUrl: 'https://techfest.campus.edu/robotics-bootcamp',
-    webhookUrl: 'https://your-n8n-instance.com/webhook/robotics-register',
+    registrationUrl: 'https://college-events-organizer.vercel.app/#robotics-bootcamp',
+    webhookUrl: 'https://college-events-organizer.vercel.app/api/webhook/robotics-register',
     autoExpire: true,
     manuallyExpired: true,
   },
@@ -283,7 +283,7 @@ function validateRegistrationPayload(body: Record<string, unknown>): string[] {
   return errors;
 }
 
-async function startServer() {
+export function createApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
@@ -672,8 +672,14 @@ async function startServer() {
       regCloseDate: String(body.regCloseDate || body.startDate),
       maxAttendees: Math.max(1, Number(body.maxAttendees) || 250),
       registeredCount: 0,
-      registrationUrl: String(body.registrationUrl || 'https://techfest.campus.edu/register'),
-      webhookUrl: String(body.webhookUrl || 'https://your-n8n-instance.com/webhook/event-register'),
+      registrationUrl: String(
+        body.registrationUrl ||
+          'https://college-events-organizer.vercel.app/#registration-section'
+      ),
+      webhookUrl: String(
+        body.webhookUrl ||
+          'https://college-events-organizer.vercel.app/api/webhook/event-register'
+      ),
       autoExpire: Boolean(body.autoExpire),
       manuallyExpired: false,
     };
@@ -696,6 +702,13 @@ async function startServer() {
     res.status(404).json({ error: 'API route not found' });
   });
 
+  return app;
+}
+
+const app = createApp();
+export default app;
+
+async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -717,4 +730,6 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
